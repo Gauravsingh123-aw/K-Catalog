@@ -1,0 +1,10 @@
+{
+  "name": "kisan-catalog",
+  "private": true,
+  "packageManager": "pnpm@12.28.0",
+  "scripts": {
+    "dev": "pnpm --filter api dev",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

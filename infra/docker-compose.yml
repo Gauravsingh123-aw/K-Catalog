@@ -1,0 +1,17 @@
+# Local dev: postgres + redis. Host ports avoid 5432/6379 clashes.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: kisan
+      POSTGRES_PASSWORD: kisan
+      POSTGRES_DB: kisan
+    ports: ["5433:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+  redis:
+    image: redis:7-alpine
+    ports: ["6380:6379"]
+volumes:
+  pgdata:

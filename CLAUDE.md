@@ -1,0 +1,161 @@
+# Kisan Catalog Assistant
+
+Voice-first, multilingual Android app that takes a low-literacy farmer from first launch to a product live on the ONDC network. The farmer uses only the mic and camera. Pilot target: 200 products live from 100 farmers, each mapped to one Seller Network Participant (SNP), Cosbo.
+
+- Epic and stories: Jira TECH-2617 (epic), TECH-2618 to TECH-2622 (B1 to B5) on ondc-issue-logging-cohort1.atlassian.net
+- Architecture proposal: https://claude.ai/artifact/NSfsY1A2JWU2p2f4uc6tAi
+- End-to-end technical flow (board): https://claude.ai/artifact/SejXUuhPTDvx6vXvs25EgE
+
+## Non-negotiable design rules
+
+Do not break these. If a task seems to need it, stop and ask.
+
+1. **The app holds no credentials.** DigiCatalog, Cosbo, SMS, email and AI-provider keys live only in the backend (Secret Manager). Never put a key, token or secret in `apps/mobile`, in env files bundled into the app, or in app traffic.
+2. **AI agents run in the app. The backend holds no conversation logic.** The backend's AI gateway only forwards ASR, TTS and chat calls, enforces quotas and logs usage. It stores no conversation state and makes no decisions.
+3. **DigiCatalog is the only catalogue store.** The backend never stores products, attributes, images, brands or review comments. It stores only references to DigiCatalog IDs.
+4. **The backend stores only:** seller profiles (including each seller's two identification keys: `dg_key` from DigiCatalog and `seller_app_key` from the seller app, Cosbo at pilot), consent, SNP mapping (append-only history), KYC submissions (encrypted), label versions, packaging orders, plus plumbing (idempotency keys, outbox, audit log, AI usage).
+5. **A product is "live" only after** the seller is active on Cosbo AND Cosbo has acknowledged the item. Approved but unmapped = "approved, waiting for SNP".
+6. **Every user-facing step must work by voice and camera alone** in the farmer's language. No step may require reading or typing.
+7. **REST only.** No GraphQL, no gRPC between app and backend.
+
+## Stack
+
+| Area | Choice |
+| --- | --- |
+| Language | TypeScript everywhere, `strict: true` |
+| Monorepo | pnpm workspaces + Turborepo |
+| Mobile | React Native + Expo (development build), Android only for the pilot |
+| Mobile state | XState (conversation), TanStack Query (server state), Zustand (UI only) |
+| Mobile storage | expo-sqlite with an outbox table |
+| Mobile media | react-native-vision-camera, ML Kit text recognition (on device), Silero VAD on ONNX Runtime |
+| Backend | Node.js LTS, Fastify, zod (fastify-type-provider-zod), OpenAPI generated from zod |
+| Database | PostgreSQL (Cloud SQL), Drizzle ORM (postgres.js driver), drizzle-kit migrations |
+| Jobs | BullMQ on Redis (Memorystore); ioredis for direct Redis use (OTP, rate limits, refresh tokens) |
+| HTTP client | undici, with timeouts, retries and a circuit breaker per integration |
+| Auth | Phone OTP, JWT via jose (15 min access, 30 day rotating refresh bound to device) |
+| Tests | Vitest everywhere; MSW for network mocks; contract tests against DigiCatalog staging and the Cosbo sandbox |
+| Infra | GCP asia-south1; Docker -> GHCR -> GKE via GitHub Actions; EAS Build -> Play internal track |
+| Observability | pino, OpenTelemetry, Sentry, PostHog (never send personal data) |
+
+Do not add a library that is not in this table without asking first. When a new choice is agreed, add it here.
+
+## Repository layout
+
+```
+apps/
+  mobile/            React Native + Expo app
+    src/agents/      one folder per agent: prompt, tool schemas, XState machine
+    src/voice/       recording, VAD, playback, TTS streaming
+    src/camera/      capture, on-device quality checks, OCR
+    src/outbox/      SQLite outbox and replay
+    src/screens/     one screen per step; mic button, camera button, captions
+  api/               Fastify API and worker (same codebase, two entry points)
+    src/modules/     auth, ai-gateway, sellers, snp, catalog, golive, compliance, packaging, media, notify
+    src/integrations/ digicatalog, cosbo, sms, email, fcm, ai-providers (one adapter each)
+    src/jobs/        BullMQ processors
+    src/db/          Drizzle schema and migrations
+packages/
+  contracts/         zod schemas for every request, response and error code; single source of truth
+  config/            shared tsconfig, eslint, prettier
+infra/               Dockerfile, k8s manifests, docker-compose for local dev
+```
+
+Rules: `apps/mobile` and `apps/api` import from `packages/*` only, never from each other. A module in `apps/api/src/modules` talks to an outside system only through its adapter in `src/integrations`.
+
+## Commands
+
+pnpm comes from corepack (`corepack enable --install-directory ~/.local/bin pnpm`). Keep this list current.
+
+```
+docker compose -f infra/docker-compose.yml up -d   # postgres :5433 (dbs kisan, kisan_test), redis :6380
+cp apps/api/.env.example apps/api/.env
+pnpm install
+pnpm --filter api db:migrate
+pnpm dev                    # api on :4000 + outbox worker (tsx watch)
+pnpm test                   # vitest; needs docker compose up; uses kisan_test + redis db 1
+pnpm typecheck
+pnpm --filter api db:generate   # after editing apps/api/src/db/schema.ts
+```
+
+Not set up yet: Turborepo, lint (eslint/prettier in packages/config), mock DigiCatalog/Cosbo servers (tests use undici MockAgent).
+
+Sign-in uses the default OTP `123456` (`DEV_FIXED_OTP`) for now, by decision; the SMS gateway waits on DLT. Config refuses it when `NODE_ENV=production`. Integration keys (DigiCatalog, Cosbo) are read only in `apps/api/src/config.ts`.
+
+## Backend conventions
+
+- Every request and response body is a zod schema in `packages/contracts`. Never declare a shape inline in a route.
+- Every POST, PUT and PATCH requires an `Idempotency-Key` header, sign-in included (a 2G retry of verify/refresh gets the same tokens back). Stored in Redis by the hook in `apps/api/src/idempotency.ts`: 2xx responses kept 24 hours, errors not kept.
+- Draft saves carry a `turn` number. Drop any write whose turn is older than the stored one.
+- Errors use problem+json (RFC 9457) with a stable `code` from `packages/contracts/errors`. The app maps each code to a spoken question; never return free-text errors the app has to parse.
+- Every call to DigiCatalog, Cosbo, SMS or email goes through the outbox and a relay job. Never call them inline in a request handler when the call changes state outside our system.
+- Product status is a state machine in `modules/golive`: `draft -> in_review -> approved -> waiting_for_snp -> sending -> live`, plus `rejected` and `quarantined`. Only that module changes status.
+- Log with pino. Never log PAN, bank account, phone numbers in full, OTPs, tokens or audio.
+
+## Seller identification
+
+After first sign-in the app calls `POST /v1/sellers/register`. It saves the profile and, in the same transaction, queues two outbox rows: register with DigiCatalog and register with the seller app. Which fields go to which system is decided only in `toDigicatalogSeller` / `toSellerAppSeller` in `modules/sellers/register.ts`. The relay stores the returned IDs as `sellers.dg_key` and `sellers.seller_app_key`. The keys never go to the app; it sees only `registration.{digicatalog,sellerApp}`: `not_started | pending | registered`.
+
+## Mobile conventions
+
+- One action per screen: a large mic button, a camera button, and captions for a helper who can read.
+- All prompts and replies are spoken in the farmer's language. On-screen words are minimal and icon-led.
+- Every number the farmer gives (phone, PAN, bank, quantity, price) is read back aloud for confirmation.
+- Fixed prompts are pre-recorded audio per language, bundled with the app. Only dynamic replies use live TTS.
+- Every backend write goes through the outbox with an idempotency key, and works offline.
+- Images: resize to about 1600 px on the long edge, about 80% quality, chunked resumable upload to signed URLs.
+- Design for 2 GB RAM Android phones on 2G. Test on the cheapest pilot phone, not an emulator alone.
+
+## AI layer
+
+- Agents: conversation, category, photo coach, interview, story, brand, label preview, review fix. Each lives in `apps/mobile/src/agents/<name>/` with its prompt, tool schemas and machine.
+- Agents call models only through the backend: `POST /v1/ai/asr`, `/v1/ai/tts`, `/v1/ai/chat`. Streaming goes through the gateway as a WebSocket.
+- Speech provider for the pilot: Sarvam AI (Saaras for speech-to-text, Bulbul for text-to-speech) is the proposed default, behind a provider adapter so Bhashini can be added. Not final: confirm before hard-coding anything provider-specific outside the adapter.
+- Never send PAN, bank details or OTPs to any model.
+- Every prompt change must pass the recorded-farmer-audio test set for each pilot language.
+
+## Integrations
+
+**DigiCatalog** (one tenant per programme, credentials in Secret Manager):
+
+- `POST /v1/intake/brand`: create the farmer's brand, farmer as owner
+- `POST /v1/intake/images`: all photos of one product as one batch, with a category hint
+- `POST /v1/intake/product`: `op: save` on every turn, `op: submit_for_review` on confirmation
+- `product.extract`, `product.verify`, `text.enhance`: pass through results
+- `GET /categories`, category templates, `POST /v1/quality/score`
+- `GET /v1/jobs/{job_id}/status`: poll with backoff; return quarantine reasons and review comments in structured form
+- Every product carries the seller's language and the session ID as attributes
+
+**Cosbo (SNP):** API not yet specified; documents have been requested. Build against a mock in `infra/` from an assumed contract (seller create with idempotency key = our seller ID, KYC status webhook, per-item catalogue ack). Keep every assumption in `apps/api/src/integrations/cosbo/ASSUMPTIONS.md`.
+
+**SMS:** OTP via an Indian gateway with DLT-registered sender ID and template. **Email:** one structured email per packaging order to the Amazing India team. **Push:** FCM.
+
+## Security
+
+- PAN and bank fields: per-field envelope encryption with Cloud KMS. KYC images in a separate bucket with customer-managed keys.
+- OTP: 6 digits, 5 minute expiry, 3 attempts, rate limits per phone, device and IP; Play Integrity token required.
+- Inbound webhooks: verify HMAC signature and reject outside the replay window.
+- Audit log every consent, KYC submission, SNP mapping change and product status change, with actor and timestamp.
+- Consent is spoken, per purpose, stored with terms version and audio hash (DPDP Act, 2023).
+
+## Open decisions: ask, don't pick
+
+- Pilot languages (decides whether Sarvam's TTS language list is enough)
+- LLM provider (Claude vs Gemini bake-off)
+- Speech provider final choice (Sarvam proposed; Bhashini access being explored)
+- Whether prompts ship in the app bundle or as versioned config from the backend
+- Cosbo API contract, KYC fields and the DigiCatalog -> Cosbo connector
+- Whether DigiCatalog offers webhooks for job status
+- Buyer orders, fulfilment and payouts (not in the tickets yet)
+- Packaging payment at pilot, and how the Amazing India team updates order status
+
+When one is decided, move it into the right section above and delete it here.
+
+## Build order
+
+1. Foundations: monorepo, CI/CD, local docker compose, staging on GKE, auth with OTP, consent
+2. Voice shell, AI gateway, speech provider adapter
+3. DigiCatalog adapter and capture flow up to a saved draft
+4. Quality, compliance, label preview, submit, review loop
+5. Cosbo onboarding, go-live gate, Distribution (once Cosbo docs arrive)
+6. Packaging orders
+7. Pilot hardening: dashboards, alerts, load test, security review, Play internal track

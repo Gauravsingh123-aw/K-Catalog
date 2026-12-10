@@ -1,0 +1,88 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { SignJWT } from 'jose';
+import { app, code, login as loginAs, newDevice, newPhone, OTP, post } from './helpers';
+
+let dev = '';
+beforeEach(() => { dev = newDevice(); }); // fresh device per test: sends are rate-limited per device
+const login = (phone = newPhone(), deviceId = dev) => loginAs(phone, deviceId);
+
+describe('auth', () => {
+  it('signs in a new seller, then identifies them on next sign-in', async () => {
+    const phone = newPhone();
+    const first = await login(phone);
+    expect(first.isNewSeller).toBe(true);
+    expect(first.seller).toMatchObject({ phone: `+91${phone}`, language: 'hi', status: 'active' });
+    const again = await login(`+91 ${phone}`);
+    expect(again.isNewSeller).toBe(false);
+    expect(again.seller.id).toBe(first.seller.id);
+  });
+
+  it('GET /v1/me returns the seller from the access token', async () => {
+    const { accessToken, seller } = await login();
+    const res = await app.inject({ url: '/v1/me', headers: { authorization: `Bearer ${accessToken}` } });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().id).toBe(seller.id);
+  });
+
+  it('UNAUTHORIZED without or with a bad token', async () => {
+    expect(code(await app.inject({ url: '/v1/me' }))).toBe('UNAUTHORIZED');
+    const res = await app.inject({ url: '/v1/me', headers: { authorization: 'Bearer nope' } });
+    expect(res.statusCode).toBe(401);
+    expect(res.headers['content-type']).toContain('application/problem+json');
+    expect(code(res)).toBe('UNAUTHORIZED');
+  });
+
+  it('TOKEN_EXPIRED for an expired access token', async () => {
+    const key = new TextEncoder().encode(process.env.JWT_SECRET);
+    const expired = await new SignJWT({ did: dev }).setProtectedHeader({ alg: 'HS256' }).setSubject(crypto.randomUUID())
+      .setIssuer('kisan-api').setExpirationTime(Math.floor(Date.now() / 1000) - 10).sign(key);
+    expect(code(await app.inject({ url: '/v1/me', headers: { authorization: `Bearer ${expired}` } }))).toBe('TOKEN_EXPIRED');
+  });
+
+  it('refresh rotates: new pair works, old refresh token is dead', async () => {
+    const { refreshToken } = await login();
+    const res = await post('/v1/auth/refresh', { refreshToken, deviceId: dev });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().refreshToken).not.toBe(refreshToken);
+    expect(code(await post('/v1/auth/refresh', { refreshToken, deviceId: dev }))).toBe('REFRESH_TOKEN_INVALID');
+  });
+
+  it('REFRESH_TOKEN_INVALID from another device', async () => {
+    const { refreshToken } = await login();
+    expect(code(await post('/v1/auth/refresh', { refreshToken, deviceId: 'other-device-999' }))).toBe('REFRESH_TOKEN_INVALID');
+  });
+
+  it('OTP_EXPIRED when no OTP was sent', async () => {
+    expect(code(await post('/v1/auth/otp/verify', { phone: newPhone(), deviceId: dev, otp: OTP }))).toBe('OTP_EXPIRED');
+  });
+
+  it('OTP_INVALID, then OTP_ATTEMPTS_EXCEEDED after 3 wrong tries; the OTP is burnt', async () => {
+    const phone = newPhone();
+    expect((await post('/v1/auth/otp/send', { phone, deviceId: dev })).statusCode).toBe(200);
+    for (let i = 0; i < 3; i++) expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: '000000' }))).toBe('OTP_INVALID');
+    expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: OTP }))).toBe('OTP_ATTEMPTS_EXCEEDED');
+    expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: OTP }))).toBe('OTP_EXPIRED');
+  });
+
+  it('OTP_INVALID when verified from a different device', async () => {
+    const phone = newPhone();
+    expect((await post('/v1/auth/otp/send', { phone, deviceId: dev })).statusCode).toBe(200);
+    expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: 'other-device-999', otp: OTP }))).toBe('OTP_INVALID');
+  });
+
+  it('RATE_LIMITED on the 4th send to one phone', async () => {
+    const phone = newPhone();
+    for (let i = 0; i < 3; i++) expect((await post('/v1/auth/otp/send', { phone, deviceId: `dev-rl-${i}-xxxx` })).statusCode).toBe(200);
+    expect(code(await post('/v1/auth/otp/send', { phone, deviceId: 'dev-rl-9-xxxx' }))).toBe('RATE_LIMITED');
+  });
+
+  it('VALIDATION_FAILED with field names for a bad phone', async () => {
+    const res = await post('/v1/auth/otp/send', { phone: '12345', deviceId: dev });
+    expect(code(res)).toBe('VALIDATION_FAILED');
+    expect(Object.keys(res.json().fields)).toContain('phone');
+  });
+
+  it('NOT_FOUND as problem+json', async () => {
+    expect(code(await app.inject({ url: '/nope' }))).toBe('NOT_FOUND');
+  });
+});
