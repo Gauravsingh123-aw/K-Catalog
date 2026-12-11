@@ -1,73 +1,50 @@
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { MockAgent, setGlobalDispatcher } from 'undici';
+import { beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { app, code, login, newDevice, newPhone, post } from './helpers';
+import { app, code, login, mock, newDevice, newPhone, post } from './helpers';
 import { db } from '../src/db';
 import { auditLog, outbox, sellers } from '../src/db/schema';
 import { relayOutbox } from '../src/jobs/outbox-relay';
 import { redis } from '../src/redis';
 
-const agent = new MockAgent();
-agent.disableNetConnect();
-setGlobalDispatcher(agent);
-const sent: Record<string, { body: any; idem: string }[]> = { dg: [], cosbo: [] };
-let failCosbo = false;
-
-function mockSellerCreate(origin: string, name: 'dg' | 'cosbo') {
-  agent.get(origin).intercept({ path: '/v1/sellers', method: 'POST' }).reply((opts) => {
-    const body = JSON.parse(String(opts.body));
-    sent[name]!.push({ body, idem: (opts.headers as Record<string, string>)['idempotency-key']! });
-    if (name === 'cosbo' && failCosbo) return { statusCode: 503, data: '' };
-    return { statusCode: 201, data: { seller_id: `${name}-${body.phone}` } };
-  }).persist();
-}
-
-beforeAll(async () => {
-  mockSellerCreate('http://digicatalog.test', 'dg');
-  mockSellerCreate('http://cosbo.test', 'cosbo');
-});
 beforeEach(async () => {
   await db.delete(outbox);
-  sent.dg = []; sent.cosbo = []; failCosbo = false;
+  mock.reset();
 });
 
 const getMe = (auth: Record<string, string>) => app.inject({ url: '/v1/me', headers: auth });
 
 describe('seller registration', () => {
-  it('queues both registrations, relay stores dg_key and seller_app_key, splits fields per system', async () => {
+  it('DigiCatalog knows the seller from sign-in; register queues Cosbo, relay stores seller_app_key', async () => {
     const { seller, auth } = await login();
+    expect(seller.registration).toEqual({ digicatalog: 'registered', sellerApp: 'not_started' });
     const res = await post('/v1/sellers/register', { name: 'Ramesh', language: 'hi', pincode: '110001' }, auth);
     expect(res.statusCode).toBe(202);
-    expect(res.json().registration).toEqual({ digicatalog: 'pending', sellerApp: 'pending' });
+    expect(res.json().registration).toEqual({ digicatalog: 'registered', sellerApp: 'pending' });
 
-    expect(await relayOutbox()).toBe(2);
+    expect(await relayOutbox()).toBe(1);
 
-    expect(sent.dg).toEqual([{ body: { name: 'Ramesh', phone: seller.phone, language: 'hi', pincode: '110001' }, idem: `dg-seller-${seller.id}` }]);
-    expect(sent.cosbo).toEqual([{ body: { name: 'Ramesh', phone: seller.phone, pincode: '110001' }, idem: seller.id }]);
-
+    expect(mock.sent.cosbo).toEqual([{ body: { name: 'Ramesh', phone: seller.phone, pincode: '110001' }, idem: seller.id }]);
     const [row] = await db.select().from(sellers).where(eq(sellers.id, seller.id));
-    expect(row).toMatchObject({ dgKey: `dg-${seller.phone}`, sellerAppKey: `cosbo-${seller.phone}` });
+    expect(row).toMatchObject({ dgTenantId: `tenant-${seller.phone}`, sellerAppKey: `cosbo-${seller.phone}` });
     expect((await getMe(auth)).json().registration).toEqual({ digicatalog: 'registered', sellerApp: 'registered' });
 
     const audits = await db.select().from(auditLog).where(eq(auditLog.target, `seller:${seller.id}`));
-    expect(audits.map((a) => a.action).sort()).toEqual(['seller.dg_key_set', 'seller.registration_submitted', 'seller.seller_app_key_set']);
+    expect(audits.map((a) => a.action).sort()).toEqual(['seller.registration_submitted', 'seller.seller_app_key_set']);
   });
 
-  it('a failing system retries with backoff without blocking the other', async () => {
+  it('a failing Cosbo call retries with backoff', async () => {
     const { seller, auth } = await login();
-    failCosbo = true;
+    mock.fail.cosbo = 503;
     await post('/v1/sellers/register', { name: 'Sita' }, auth);
     await relayOutbox();
-    const rows = await db.select().from(outbox);
-    expect(rows.find((r) => r.kind === 'digicatalog.register_seller')).toMatchObject({ status: 'done' });
-    const cos = rows.find((r) => r.kind === 'cosbo.register_seller')!;
-    expect(cos).toMatchObject({ status: 'pending', attempts: 1 });
-    expect(cos.lastError).toContain('503');
-    expect(cos.nextAttemptAt.getTime()).toBeGreaterThan(Date.now());
+    const [cos] = await db.select().from(outbox);
+    expect(cos).toMatchObject({ kind: 'cosbo.register_seller', status: 'pending', attempts: 1 });
+    expect(cos!.lastError).toContain('503');
+    expect(cos!.nextAttemptAt.getTime()).toBeGreaterThan(Date.now());
     expect((await getMe(auth)).json().registration).toEqual({ digicatalog: 'registered', sellerApp: 'pending' });
 
-    failCosbo = false;
-    await db.update(outbox).set({ nextAttemptAt: new Date(0) }).where(eq(outbox.id, cos.id));
+    mock.fail.cosbo = 0;
+    await db.update(outbox).set({ nextAttemptAt: new Date(0) }).where(eq(outbox.id, cos!.id));
     await relayOutbox();
     const [row] = await db.select().from(sellers).where(eq(sellers.id, seller.id));
     expect(row!.sellerAppKey).toBe(`cosbo-${seller.phone}`);
@@ -109,7 +86,7 @@ describe('idempotency', () => {
     const b = await post('/v1/sellers/register', { name: 'R' }, headers);
     expect(b.statusCode).toBe(202);
     expect(b.body).toBe(a.body);
-    expect(await db.select().from(outbox)).toHaveLength(2);
+    expect(await db.select().from(outbox)).toHaveLength(1);
   });
 
   it('IDEMPOTENCY_KEY_REUSED with a different body', async () => {

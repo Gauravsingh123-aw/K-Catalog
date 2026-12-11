@@ -1,44 +1,41 @@
-import { createHmac, randomInt, timingSafeEqual } from 'node:crypto';
-import { config } from '../../config';
 import { redis, hitLimit } from '../../redis';
 import { AppError } from '../../errors';
-import { sendOtpSms } from '../../integrations/sms';
+import * as digicatalog from '../../integrations/digicatalog';
+import { HttpStatusError, isOutage } from '../../integrations/http';
 
-export const OTP_TTL_SEC = 5 * 60;
-const MAX_ATTEMPTS = 3;
+// DigiCatalog sends and checks the OTP (its SMS sender is DLT-registered). We keep the rate limits and
+// bind the OTP to the device that asked for it.
+export const OTP_TTL_SEC = 5 * 60; // assumed DigiCatalog OTP lifetime; see digicatalog/ASSUMPTIONS.md
 const SEND_WINDOW_SEC = 10 * 60;
 const SEND_LIMITS = { phone: 3, device: 5, ip: 20 }; // per SEND_WINDOW_SEC
+const DG_OTP_CODES = ['OTP_INVALID', 'OTP_EXPIRED', 'OTP_ATTEMPTS_EXCEEDED'] as const;
 
-const otpKey = (phone: string) => `otp:${phone}`;
-const attemptsKey = (phone: string) => `otp:att:${phone}`;
-const hash = (phone: string, code: string) => createHmac('sha256', config.JWT_SECRET).update(`otp:${phone}:${code}`).digest();
+const deviceKey = (phone: string) => `otp:dev:${phone}`;
+
+// DigiCatalog failures become codes the app can speak: a wrong OTP, or "try again later".
+function fromDigicatalog(e: unknown): never {
+  if (e instanceof HttpStatusError && DG_OTP_CODES.includes(e.code as never)) throw new AppError(e.code as (typeof DG_OTP_CODES)[number]);
+  if (isOutage(e)) throw new AppError('UPSTREAM_UNAVAILABLE');
+  throw e; // any other 4xx is a contract mismatch on our side: 500
+}
 
 // ponytail: Play Integrity token not checked yet; required before production (CLAUDE.md security).
+// ponytail: sent inline, not via the outbox: OTP is latency-critical and the farmer is waiting.
 export async function sendOtp(phone: string, deviceId: string, ip: string) {
   for (const [scope, id] of [['phone', phone], ['device', deviceId], ['ip', ip]] as const) {
     if (await hitLimit(`rl:otp:${scope}:${id}`, SEND_LIMITS[scope], SEND_WINDOW_SEC)) throw new AppError('RATE_LIMITED');
   }
-  const code = config.DEV_FIXED_OTP ?? String(randomInt(0, 1_000_000)).padStart(6, '0');
-  await redis
-    .multi()
-    .set(otpKey(phone), JSON.stringify({ h: hash(phone, code).toString('hex'), d: deviceId }), 'EX', OTP_TTL_SEC)
-    .del(attemptsKey(phone))
-    .exec();
-  // ponytail: sent inline, not via the outbox: OTP is latency-critical and changes no state of ours.
-  if (!config.DEV_FIXED_OTP) await sendOtpSms(phone, code);
+  await digicatalog.sendOtp(phone).catch(fromDigicatalog);
+  await redis.set(deviceKey(phone), deviceId, 'EX', OTP_TTL_SEC);
 }
 
-export async function verifyOtp(phone: string, deviceId: string, code: string) {
-  const raw = await redis.get(otpKey(phone));
-  if (!raw) throw new AppError('OTP_EXPIRED');
-  if (await hitLimit(attemptsKey(phone), MAX_ATTEMPTS, OTP_TTL_SEC)) {
-    await redis.del(otpKey(phone));
-    throw new AppError('OTP_ATTEMPTS_EXCEEDED');
-  }
-  const stored = JSON.parse(raw) as { h: string; d: string };
-  const ok = stored.d === deviceId && timingSafeEqual(Buffer.from(stored.h, 'hex'), hash(phone, code));
-  if (!ok) throw new AppError('OTP_INVALID');
-  // DEL is the atomic consume: of two concurrent correct verifies, only one wins.
-  if ((await redis.del(otpKey(phone))) === 0) throw new AppError('OTP_EXPIRED');
-  await redis.del(attemptsKey(phone));
+// Returns the DigiCatalog tenant and tokens on success. The device record is consumed only then,
+// so a wrong OTP can be retried until DigiCatalog says the attempts are used up.
+export async function verifyOtp(phone: string, deviceId: string, otp: string) {
+  const sentTo = await redis.get(deviceKey(phone));
+  if (!sentTo) throw new AppError('OTP_EXPIRED');
+  if (sentTo !== deviceId) throw new AppError('OTP_INVALID');
+  const result = await digicatalog.verifyOtp(phone, otp).catch(fromDigicatalog);
+  await redis.del(deviceKey(phone));
+  return result;
 }

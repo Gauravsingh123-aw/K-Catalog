@@ -10,6 +10,7 @@ export const errorCodes = {
   OTP_INVALID: { status: 400, title: 'OTP does not match' },
   OTP_ATTEMPTS_EXCEEDED: { status: 400, title: 'Too many wrong OTPs; request a new one' },
   RATE_LIMITED: { status: 429, title: 'Too many requests; try again later' },
+  UPSTREAM_UNAVAILABLE: { status: 503, title: 'A partner system is not responding; try again later' },
   IDEMPOTENCY_KEY_REQUIRED: { status: 400, title: 'Idempotency-Key header is missing or malformed' },
   IDEMPOTENCY_KEY_REUSED: { status: 422, title: 'Idempotency-Key was already used with a different body' },
   IDEMPOTENCY_IN_PROGRESS: { status: 409, title: 'A request with this Idempotency-Key is still running; retry shortly' },

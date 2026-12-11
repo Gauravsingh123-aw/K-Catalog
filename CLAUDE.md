@@ -13,7 +13,7 @@ Do not break these. If a task seems to need it, stop and ask.
 1. **The app holds no credentials.** DigiCatalog, Cosbo, SMS, email and AI-provider keys live only in the backend (Secret Manager). Never put a key, token or secret in `apps/mobile`, in env files bundled into the app, or in app traffic.
 2. **AI agents run in the app. The backend holds no conversation logic.** The backend's AI gateway only forwards ASR, TTS and chat calls, enforces quotas and logs usage. It stores no conversation state and makes no decisions.
 3. **DigiCatalog is the only catalogue store.** The backend never stores products, attributes, images, brands or review comments. It stores only references to DigiCatalog IDs.
-4. **The backend stores only:** seller profiles (including each seller's two identification keys: `dg_key` from DigiCatalog and `seller_app_key` from the seller app, Cosbo at pilot), consent, SNP mapping (append-only history), KYC submissions (encrypted), label versions, packaging orders, plus plumbing (idempotency keys, outbox, audit log, AI usage).
+4. **The backend stores only:** seller profiles (including each seller's two external IDs: `dg_tenant_id` from DigiCatalog sign-in and `seller_app_key` from the seller app, Cosbo at pilot), the seller's DigiCatalog session (token broker only, never in Postgres; see Seller identification), consent, SNP mapping (append-only history), KYC submissions (encrypted), label versions, packaging orders, plus plumbing (idempotency keys, outbox, audit log, AI usage).
 5. **A product is "live" only after** the seller is active on Cosbo AND Cosbo has acknowledged the item. Approved but unmapped = "approved, waiting for SNP".
 6. **Every user-facing step must work by voice and camera alone** in the farmer's language. No step may require reading or typing.
 7. **REST only.** No GraphQL, no gRPC between app and backend.
@@ -30,9 +30,9 @@ Do not break these. If a task seems to need it, stop and ask.
 | Mobile media | react-native-vision-camera, ML Kit text recognition (on device), Silero VAD on ONNX Runtime |
 | Backend | Node.js LTS, Fastify, zod (fastify-type-provider-zod), OpenAPI generated from zod |
 | Database | PostgreSQL (Cloud SQL), Drizzle ORM (postgres.js driver), drizzle-kit migrations |
-| Jobs | BullMQ on Redis (Memorystore); ioredis for direct Redis use (OTP, rate limits, refresh tokens) |
+| Jobs | BullMQ on Redis (Memorystore); ioredis for direct Redis use (OTP device binding, rate limits, refresh tokens, local DigiCatalog sessions) |
 | HTTP client | undici, with timeouts, retries and a circuit breaker per integration |
-| Auth | Phone OTP, JWT via jose (15 min access, 30 day rotating refresh bound to device) |
+| Auth | Phone OTP sent and checked by DigiCatalog; our own JWT via jose (15 min access, 30 day rotating refresh bound to device) |
 | Tests | Vitest everywhere; MSW for network mocks; contract tests against DigiCatalog staging and the Cosbo sandbox |
 | Infra | GCP asia-south1; Docker -> GHCR -> GKE via GitHub Actions; EAS Build -> Play internal track |
 | Observability | pino, OpenTelemetry, Sentry, PostHog (never send personal data) |
@@ -77,9 +77,11 @@ pnpm typecheck
 pnpm --filter api db:generate   # after editing apps/api/src/db/schema.ts
 ```
 
-Not set up yet: Turborepo, lint (eslint/prettier in packages/config), mock DigiCatalog/Cosbo servers (tests use undici MockAgent).
+`pnpm dev` also starts a mock DigiCatalog sign-in on :4100 (`infra/mock-digicatalog.ts`, OTP `123456`). Point `DIGICATALOG_BASE_URL` at DigiCatalog staging for real OTP SMS.
 
-Sign-in uses the default OTP `123456` (`DEV_FIXED_OTP`) for now, by decision; the SMS gateway waits on DLT. Config refuses it when `NODE_ENV=production`. Integration keys (DigiCatalog, Cosbo) are read only in `apps/api/src/config.ts`.
+Not set up yet: Turborepo, lint (eslint/prettier in packages/config), mock Cosbo server (tests use undici MockAgent for both).
+
+Integration keys (DigiCatalog, Cosbo) are read only in `apps/api/src/config.ts`. Config refuses `NODE_ENV=production` until the Secret Manager session store exists.
 
 ## Backend conventions
 
@@ -93,7 +95,11 @@ Sign-in uses the default OTP `123456` (`DEV_FIXED_OTP`) for now, by decision; th
 
 ## Seller identification
 
-After first sign-in the app calls `POST /v1/sellers/register`. It saves the profile and, in the same transaction, queues two outbox rows: register with DigiCatalog and register with the seller app. Which fields go to which system is decided only in `toDigicatalogSeller` / `toSellerAppSeller` in `modules/sellers/register.ts`. The relay stores the returned IDs as `sellers.dg_key` and `sellers.seller_app_key`. The keys never go to the app; it sees only `registration.{digicatalog,sellerApp}`: `not_started | pending | registered`.
+Sign-in is phone + OTP, sent and checked by DigiCatalog through our backend (`modules/auth/otp.ts`). DigiCatalog's verify reply gives the seller's `tenant_id` and a DigiCatalog session (72 h access token + refresh token). The backend saves `sellers.dg_tenant_id`, hands the session to the token broker, and gives the app only our own tokens. Our ID (`sellers.id`) stays the primary key everywhere; `dg_tenant_id` is just a column.
+
+**Token broker** (`integrations/digicatalog/session.ts`): `saveDgSession` / `dgAccessToken(sellerId)`. Every DigiCatalog call made for a seller gets its token from `dgAccessToken`, which refreshes it shortly before expiry (one caller at a time, Redis lock) and throws `DgSessionExpiredError` when the seller must sign in again. Sessions are never tied to our tokens, never sent to the app, never stored in Postgres. Local and test: Redis `dg:session:<sellerId>`. Staging and production: Secret Manager `dg-session-<sellerId>` (agreed, not built yet; needs `@google-cloud/secret-manager`).
+
+After first sign-in the app calls `POST /v1/sellers/register`. It saves the profile and, in the same transaction, queues the seller-app registration. Which fields go to the seller app is decided only in `toSellerAppSeller` in `modules/sellers/register.ts`. The relay stores the returned ID as `sellers.seller_app_key` (Cosbo uses our backend key, no per-seller session). The IDs never go to the app; it sees only `registration.{digicatalog,sellerApp}`: `not_started | pending | registered`. PAN is collected later, before the first product.
 
 ## Mobile conventions
 
@@ -127,12 +133,12 @@ After first sign-in the app calls `POST /v1/sellers/register`. It saves the prof
 
 **Cosbo (SNP):** API not yet specified; documents have been requested. Build against a mock in `infra/` from an assumed contract (seller create with idempotency key = our seller ID, KYC status webhook, per-item catalogue ack). Keep every assumption in `apps/api/src/integrations/cosbo/ASSUMPTIONS.md`.
 
-**SMS:** OTP via an Indian gateway with DLT-registered sender ID and template. **Email:** one structured email per packaging order to the Amazing India team. **Push:** FCM.
+**SMS:** none of our own for now: DigiCatalog sends the sign-in OTP from its DLT-registered sender. **Email:** one structured email per packaging order to the Amazing India team. **Push:** FCM.
 
 ## Security
 
 - PAN and bank fields: per-field envelope encryption with Cloud KMS. KYC images in a separate bucket with customer-managed keys.
-- OTP: 6 digits, 5 minute expiry, 3 attempts, rate limits per phone, device and IP; Play Integrity token required.
+- OTP: expiry and attempts enforced by DigiCatalog; we add rate limits per phone, device and IP, bind the OTP to the device that asked for it, and require a Play Integrity token.
 - Inbound webhooks: verify HMAC signature and reject outside the replay window.
 - Audit log every consent, KYC submission, SNP mapping change and product status change, with actor and timestamp.
 - Consent is spoken, per purpose, stored with terms version and audio hash (DPDP Act, 2023).

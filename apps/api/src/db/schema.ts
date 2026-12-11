@@ -9,9 +9,9 @@ export const sellers = pgTable('sellers', {
   name: text('name'),
   pincode: text('pincode'),
   status: text('status').notNull().default('active'),
-  // Identification keys in the two external systems, filled by the outbox relay after registration.
-  dgKey: text('dg_key').unique(),
-  sellerAppKey: text('seller_app_key').unique(),
+  // The seller's ID in each external system. Not secrets: the DigiCatalog session lives in the token broker.
+  dgTenantId: text('dg_tenant_id').unique(), // from DigiCatalog's OTP verify, at sign-in
+  sellerAppKey: text('seller_app_key').unique(), // from Cosbo, set by the outbox relay
   registeredAt: timestamp('registered_at', { withTimezone: true }), // registration submitted
   createdAt: createdAt(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),

@@ -9,14 +9,13 @@ const schema = z
     DATABASE_URL: z.url(),
     REDIS_URL: z.url(),
     JWT_SECRET: z.string().min(32),
-    DEV_FIXED_OTP: z.string().regex(/^\d{6}$/).optional(),
     DIGICATALOG_BASE_URL: z.url(),
     DIGICATALOG_API_KEY: z.string().min(1),
     COSBO_BASE_URL: z.url(),
     COSBO_API_KEY: z.string().min(1),
   })
-  .refine((c) => !(c.NODE_ENV === 'production' && c.DEV_FIXED_OTP), {
-    message: 'DEV_FIXED_OTP must not be set in production',
+  .refine((c) => c.NODE_ENV !== 'production', {
+    message: 'DigiCatalog sessions are kept in Redis, which is local-only; build the Secret Manager store before production',
   });
 
 export const config = schema.parse(process.env);

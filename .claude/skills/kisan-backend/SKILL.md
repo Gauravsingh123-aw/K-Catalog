@@ -41,7 +41,7 @@ Reads (`GET /categories`, templates, job status, quality score) may be called in
 
 One folder per system: `apps/api/src/integrations/<system>/`.
 
-- `client.ts` uses undici with explicit connect/body timeouts, retries only on idempotent or keyed calls, and one circuit breaker per integration. Credentials come from config loaded from Secret Manager, never from a literal.
+- Call out through `postJson` in `integrations/http.ts` (undici, 10s timeouts) with the adapter's own `const breaker = circuitBreaker('<system>')` from `integrations/circuit-breaker.ts`. Only network errors, timeouts, 5xx and 429 trip it; an open circuit throws `CircuitOpenError`, which the outbox relay reschedules without spending an attempt. Credentials come from `config.ts`, never from a literal.
 - It exports plain functions that take and return zod-validated types. Parse every response; an unexpected shape is an error, not a pass-through.
 - Modules import the adapter only, never `undici` directly.
 - Mock: a matching mock server in `infra/` for docker compose, plus MSW handlers for tests.

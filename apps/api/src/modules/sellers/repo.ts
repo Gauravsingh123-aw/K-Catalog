@@ -5,11 +5,12 @@ import { sellers } from '../../db/schema';
 
 type SellerRow = typeof sellers.$inferSelect;
 
-// Identification: one seller per phone, created on first verified sign-in.
-export async function findOrCreateSeller(phone: string, language?: string) {
-  const [created] = await db.insert(sellers).values({ phone, language }).onConflictDoNothing({ target: sellers.phone }).returning();
+// Identification: one seller per phone, created on first verified sign-in. The DigiCatalog tenant
+// comes from that sign-in and is refreshed on every one.
+export async function findOrCreateSeller(phone: string, dgTenantId: string, language?: string) {
+  const [created] = await db.insert(sellers).values({ phone, dgTenantId, language }).onConflictDoNothing({ target: sellers.phone }).returning();
   if (created) return { seller: created, isNew: true };
-  const [existing] = await db.select().from(sellers).where(eq(sellers.phone, phone));
+  const [existing] = await db.update(sellers).set({ dgTenantId }).where(eq(sellers.phone, phone)).returning();
   return { seller: existing!, isNew: false };
 }
 
@@ -19,7 +20,7 @@ export async function getSeller(id: string) {
 }
 
 export function toSeller(s: SellerRow): Seller {
-  const reg = (key: string | null) => (key ? 'registered' : s.registeredAt ? 'pending' : 'not_started');
+  const reg = (id: string | null) => (id ? 'registered' : s.registeredAt ? 'pending' : 'not_started');
   return {
     id: s.id,
     phone: s.phone,
@@ -27,6 +28,6 @@ export function toSeller(s: SellerRow): Seller {
     name: s.name,
     pincode: s.pincode,
     status: s.status,
-    registration: { digicatalog: reg(s.dgKey), sellerApp: reg(s.sellerAppKey) },
+    registration: { digicatalog: reg(s.dgTenantId), sellerApp: reg(s.sellerAppKey) },
   };
 }

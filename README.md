@@ -37,7 +37,7 @@ pnpm --filter api db:migrate
 pnpm dev                                            # API on http://localhost:4000
 ```
 
-Sign in locally with any Indian mobile number and the OTP `123456`. No SMS is sent: `DEV_FIXED_OTP` in `.env` replaces the real code until the SMS gateway is set up. The API refuses to start with it in production.
+Sign in locally with any Indian mobile number and the OTP `123456`. DigiCatalog sends and checks OTPs; locally `pnpm dev` runs a mock of it on :4100 (`infra/mock-digicatalog.ts`), so no SMS is sent. Set `DIGICATALOG_BASE_URL` to DigiCatalog staging for real SMS. If your `.env` predates this, `DEV_FIXED_OTP` in it is now ignored.
 
 ```sh
 curl -s localhost:4000/v1/auth/otp/send -H 'content-type: application/json' \

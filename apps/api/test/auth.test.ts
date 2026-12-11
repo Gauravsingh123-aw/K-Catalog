@@ -1,9 +1,16 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { SignJWT } from 'jose';
-import { app, code, login as loginAs, newDevice, newPhone, OTP, post } from './helpers';
+import { eq } from 'drizzle-orm';
+import { app, code, login as loginAs, mock, newDevice, newPhone, OTP, post } from './helpers';
+import { db } from '../src/db';
+import { sellers } from '../src/db/schema';
+import { redis } from '../src/redis';
 
 let dev = '';
-beforeEach(() => { dev = newDevice(); }); // fresh device per test: sends are rate-limited per device
+beforeEach(() => {
+  dev = newDevice(); // fresh device per test: sends are rate-limited per device
+  mock.reset();
+});
 const login = (phone = newPhone(), deviceId = dev) => loginAs(phone, deviceId);
 
 describe('auth', () => {
@@ -56,12 +63,33 @@ describe('auth', () => {
     expect(code(await post('/v1/auth/otp/verify', { phone: newPhone(), deviceId: dev, otp: OTP }))).toBe('OTP_EXPIRED');
   });
 
-  it('OTP_INVALID, then OTP_ATTEMPTS_EXCEEDED after 3 wrong tries; the OTP is burnt', async () => {
+  it('maps DigiCatalog OTP errors to our codes; a wrong OTP can be retried', async () => {
     const phone = newPhone();
     expect((await post('/v1/auth/otp/send', { phone, deviceId: dev })).statusCode).toBe(200);
-    for (let i = 0; i < 3; i++) expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: '000000' }))).toBe('OTP_INVALID');
-    expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: OTP }))).toBe('OTP_ATTEMPTS_EXCEEDED');
+    expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: '000000' }))).toBe('OTP_INVALID');
+    expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: '111111' }))).toBe('OTP_EXPIRED');
+    expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: '222222' }))).toBe('OTP_ATTEMPTS_EXCEEDED');
+    expect((await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: OTP })).statusCode).toBe(200);
+    // consumed: verifying again needs a new send
     expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: OTP }))).toBe('OTP_EXPIRED');
+  });
+
+  it('sign-in stores the DigiCatalog tenant and session in the backend; the app gets only our tokens', async () => {
+    const res = await login();
+    const [row] = await db.select().from(sellers).where(eq(sellers.id, res.seller.id));
+    expect(row!.dgTenantId).toBe(`tenant-${res.seller.phone}`);
+    const session = JSON.parse((await redis.get(`dg:session:${res.seller.id}`))!);
+    expect(session).toMatchObject({ accessToken: expect.stringMatching(/^dg-at-/), refreshToken: expect.stringMatching(/^dg-rt-/) });
+    expect(session.accessExpiresAt).toBeGreaterThan(Date.now() + 71 * 3600_000);
+    expect(JSON.stringify(res)).not.toMatch(/dg-at-|dg-rt-|tenant-/);
+    expect(res.seller.registration.digicatalog).toBe('registered');
+  });
+
+  it('UPSTREAM_UNAVAILABLE when DigiCatalog is down', async () => {
+    mock.fail.dg = 503;
+    const res = await post('/v1/auth/otp/send', { phone: newPhone(), deviceId: dev });
+    expect(res.statusCode).toBe(503);
+    expect(code(res)).toBe('UPSTREAM_UNAVAILABLE');
   });
 
   it('OTP_INVALID when verified from a different device', async () => {
