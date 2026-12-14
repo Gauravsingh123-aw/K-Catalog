@@ -13,7 +13,7 @@ type Stored = Omit<DgTokens, 'refreshExpiresInSec'>;
 const key = (sellerId: string) => `dg:session:${sellerId}`;
 const lockKey = (sellerId: string) => `dg:session-lock:${sellerId}`;
 const REFRESH_MARGIN_MS = 5 * 60_000; // refresh when the access token has less than this left
-const DEFAULT_REFRESH_TTL_SEC = 30 * 24 * 60 * 60; // if DigiCatalog does not say; see ASSUMPTIONS.md
+const DEFAULT_REFRESH_TTL_SEC = 72 * 60 * 60; // DigiCatalog refresh token lifetime; the adapter normally reads it from the JWT
 const LOCK_MS = 30_000; // longer than one refresh call can take (10 s headers + 10 s body)
 
 export class DgSessionExpiredError extends Error {
@@ -46,7 +46,7 @@ export async function dgAccessToken(sellerId: string): Promise<string> {
         const fresh = await read(sellerId); // another caller may have refreshed just before we got the lock
         if (!fresh) throw new DgSessionExpiredError(sellerId);
         if (usable(fresh)) return fresh.accessToken;
-        return await refresh(sellerId, fresh.refreshToken);
+        return await refresh(sellerId, fresh);
       } finally {
         await redis.del(lockKey(sellerId));
       }
@@ -56,9 +56,9 @@ export async function dgAccessToken(sellerId: string): Promise<string> {
   throw new Error('DigiCatalog token refresh is still running');
 }
 
-async function refresh(sellerId: string, refreshToken: string) {
+async function refresh(sellerId: string, { accessToken, refreshToken }: Stored) {
   try {
-    const tokens = await refreshTokens(refreshToken);
+    const tokens = await refreshTokens(accessToken, refreshToken);
     await saveDgSession(sellerId, tokens);
     return tokens.accessToken;
   } catch (e) {

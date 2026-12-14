@@ -24,24 +24,33 @@ export async function login(phone = newPhone(), deviceId = newDevice()) {
   return { ...body, auth: { authorization: `Bearer ${body.accessToken}` } };
 }
 
-// Stand-ins for DigiCatalog (OTP sign-in, token refresh) and Cosbo (`POST /v1/sellers`), installed for
-// every test file. Set fail.<system> to a status code to make every call to it fail.
-// DigiCatalog verify: OTP 123456 passes; 111111 -> OTP_EXPIRED; 222222 -> OTP_ATTEMPTS_EXCEEDED; else OTP_INVALID.
-// DigiCatalog refresh: 401 for a token in deadRefreshTokens, otherwise a new rotated pair.
+// Stand-ins for DigiCatalog (contract: integrations/digicatalog/ASSUMPTIONS.md) and Cosbo (`POST /v1/sellers`),
+// installed for every test file. Set fail.<system> to a status code to make every call to it fail.
+// DigiCatalog otp/start: 404 GEN_404 for a phone in `unregistered`.
+// DigiCatalog otp/verify: OTP 123456 passes; 222222 -> too many attempts; else 401 AUTH_000.
+// DigiCatalog refresh: 401 for a token in deadRefreshTokens or without a bearer, otherwise a new rotated pair.
 const DG = 'http://digicatalog.test';
-const DG_ACCESS_TTL_SEC = 72 * 60 * 60;
 let n = 0;
-const issued = (extra: object = {}) => ({ access_token: `dg-at-${++n}`, refresh_token: `dg-rt-${n}`, expires_in: DG_ACCESS_TTL_SEC, ...extra });
+// Unsigned JWT: the backend only reads `exp`, it does not verify DigiCatalog's signature.
+const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const jwt = (prefix: string, ttlSec: number) => `${b64({ alg: 'none' })}.${b64({ sub: prefix, exp: Math.floor(Date.now() / 1000) + ttlSec })}.${prefix}`;
+const session = (userId: string) => {
+  const i = ++n;
+  return { success: true, message: 'OK', data: { token: jwt(`dg-at-${i}`, 2 * 3600), refresh_token: jwt(`dg-rt-${i}`, 72 * 3600), roles: ['seller'], permissions: null, user: { id: userId } } };
+};
+const dgError = (statusCode: number, errorCode: string, message: string) => ({ statusCode, data: { success: false, message, errorCode, details: {} } });
 
 export const mock = {
   sent: { cosbo: [] as { body: any; idem: string }[] },
   refreshCalls: [] as string[],
   deadRefreshTokens: new Set<string>(),
+  unregistered: new Set<string>(),
   fail: { dg: 0, cosbo: 0 },
   reset() {
     mock.sent = { cosbo: [] };
     mock.refreshCalls = [];
     mock.deadRefreshTokens.clear();
+    mock.unregistered.clear();
     mock.fail = { dg: 0, cosbo: 0 };
   },
 };
@@ -52,17 +61,22 @@ setGlobalDispatcher(agent);
 const reply = (origin: string, path: string, fn: (body: any, headers: Record<string, string>) => { statusCode: number; data: object }) =>
   agent.get(origin).intercept({ path, method: 'POST' }).reply((o) => fn(JSON.parse(String(o.body)), o.headers as Record<string, string>)).persist();
 
-const dg = (fn: (body: any) => { statusCode: number; data: object }) => (body: any) =>
-  mock.fail.dg ? { statusCode: mock.fail.dg, data: {} } : fn(body);
-reply(DG, '/v1/auth/otp/send', dg(() => ({ statusCode: 200, data: {} })));
-reply(DG, '/v1/auth/otp/verify', dg(({ phone, otp }) => {
-  if (otp === OTP) return { statusCode: 200, data: issued({ tenant_id: `tenant-${phone}` }) };
-  const code = { '111111': 'OTP_EXPIRED', '222222': 'OTP_ATTEMPTS_EXCEEDED' }[otp as string] ?? 'OTP_INVALID';
-  return { statusCode: 400, data: { code } };
+const dg = (fn: (body: any, headers: Record<string, string>) => { statusCode: number; data: object }) => (body: any, headers: Record<string, string>) =>
+  mock.fail.dg ? { statusCode: mock.fail.dg, data: {} } : fn(body, headers);
+reply(DG, '/auth/otp/start', dg(({ phone, purpose }) => {
+  if (purpose !== 'login') return dgError(400, 'GEN_400', 'purpose is required');
+  if (mock.unregistered.has(phone)) return dgError(404, 'GEN_404', 'user not found');
+  return { statusCode: 200, data: { success: true, message: 'OK', data: { channel: 'sms', status: 'otp_sent' } } };
 }));
-reply(DG, '/v1/auth/token/refresh', dg(({ refresh_token }) => {
+reply(DG, '/auth/otp/verify', dg(({ phone, code }) => {
+  if (code === OTP) return { statusCode: 200, data: session(`tenant-${phone}`) };
+  if (code === '222222') return dgError(400, 'AUTH_000', 'too many attempts; try again in 5 minutes');
+  return dgError(401, 'AUTH_000', 'invalid or expired code');
+}));
+reply(DG, '/auth/refresh', dg(({ refresh_token }, headers) => {
   mock.refreshCalls.push(refresh_token);
-  return mock.deadRefreshTokens.has(refresh_token) ? { statusCode: 401, data: {} } : { statusCode: 200, data: issued() };
+  if (!headers.authorization?.startsWith('Bearer ') || mock.deadRefreshTokens.has(refresh_token)) return dgError(401, 'AUTH_001', 'invalid refresh token');
+  return { statusCode: 200, data: session('tenant-refreshed') };
 }));
 reply('http://cosbo.test', '/v1/sellers', (body, headers) => {
   mock.sent.cosbo.push({ body, idem: headers['idempotency-key']! });

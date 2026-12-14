@@ -37,14 +37,14 @@ pnpm --filter api db:migrate
 pnpm dev                                            # API on http://localhost:4000
 ```
 
-Sign in locally with any Indian mobile number and the OTP `123456`. DigiCatalog sends and checks OTPs; locally `pnpm dev` runs a mock of it on :4100 (`infra/mock-digicatalog.ts`), so no SMS is sent. Set `DIGICATALOG_BASE_URL` to DigiCatalog staging for real SMS. If your `.env` predates this, `DEV_FIXED_OTP` in it is now ignored.
+DigiCatalog sends and checks OTPs. Local dev uses DigiCatalog dev (`https://dev-digicatalog.ondc.tech/catalog/api/v1`) with `DIGICATALOG_OTP_BYPASS=true`: no SMS is sent and the OTP is `000000`. Only phones that already have a DigiCatalog dev account can sign in. Offline, run `pnpm --filter api mock:digicatalog` and point `DIGICATALOG_BASE_URL` at `http://localhost:4100` (any phone, OTP `123456`; numbers ending `0000` act as unregistered). Remove `DIGICATALOG_API_KEY` from an older `.env` (sign-in needs no key). If your `.env` predates this, `DEV_FIXED_OTP` in it is now ignored.
 
 ```sh
 curl -s localhost:4000/v1/auth/otp/send -H 'content-type: application/json' \
   -d '{"phone":"9876543210","deviceId":"my-test-device"}'
 
 curl -s localhost:4000/v1/auth/otp/verify -H 'content-type: application/json' \
-  -d '{"phone":"9876543210","deviceId":"my-test-device","otp":"123456","language":"hi"}'
+  -d '{"phone":"9876543210","deviceId":"my-test-device","otp":"000000","language":"hi"}'
 ```
 
 ## Commands

@@ -35,7 +35,7 @@ Do not break these. If a task seems to need it, stop and ask.
 | Auth | Phone OTP sent and checked by DigiCatalog; our own JWT via jose (15 min access, 30 day rotating refresh bound to device) |
 | Tests | Vitest everywhere; MSW for network mocks; contract tests against DigiCatalog staging and the Cosbo sandbox |
 | Infra | GCP asia-south1; Docker -> GHCR -> GKE via GitHub Actions; EAS Build -> Play internal track |
-| Observability | pino, OpenTelemetry, Sentry, PostHog (never send personal data) |
+| Observability | pino, OpenTelemetry, Sentry, PostHog (never send personal data); local logs: Loki + Grafana Alloy + Grafana (docker compose profile `logs`) |
 
 Do not add a library that is not in this table without asking first. When a new choice is agreed, add it here.
 
@@ -75,9 +75,12 @@ pnpm dev                    # api on :4000 + outbox worker (tsx watch)
 pnpm test                   # vitest; needs docker compose up; uses kisan_test + redis db 1
 pnpm typecheck
 pnpm --filter api db:generate   # after editing apps/api/src/db/schema.ts
+docker compose -f infra/docker-compose.yml --profile logs up -d   # + Loki/Alloy/Grafana; logs at http://localhost:3300 (Explore, {job="kisan"})
 ```
 
-`pnpm dev` also starts a mock DigiCatalog sign-in on :4100 (`infra/mock-digicatalog.ts`, OTP `123456`). Point `DIGICATALOG_BASE_URL` at DigiCatalog staging for real OTP SMS.
+With `LOG_DIR` set (see `.env.example`) the api and worker also write their pino JSON to `logs/server.log` and `logs/worker.log`, which Alloy ships to Loki. Every response carries `x-request-id`; search it in Grafana to see one request's logs, including its outgoing calls (`msg="outgoing call"`, logged in `integrations/http.ts`). Outbox relay calls log under `outbox:<row id>`. `LOG_LEVEL=debug` adds request, response and outgoing-call bodies, passed through `scrub()` in `src/log.ts` (secrets removed, phones masked); never for `/v1/ai/*`.
+
+Local dev signs in against DigiCatalog dev (`https://dev-digicatalog.ondc.tech/catalog/api/v1`) with `DIGICATALOG_OTP_BYPASS=true`: no SMS, OTP `000000`, only phones with a DigiCatalog dev account. Offline: `pnpm --filter api mock:digicatalog` starts a mock on :4100 (`infra/mock-digicatalog.ts`, OTP `123456`; phones ending `0000` have no account).
 
 Not set up yet: Turborepo, lint (eslint/prettier in packages/config), mock Cosbo server (tests use undici MockAgent for both).
 
@@ -95,7 +98,7 @@ Integration keys (DigiCatalog, Cosbo) are read only in `apps/api/src/config.ts`.
 
 ## Seller identification
 
-Sign-in is phone + OTP, sent and checked by DigiCatalog through our backend (`modules/auth/otp.ts`). DigiCatalog's verify reply gives the seller's `tenant_id` and a DigiCatalog session (72 h access token + refresh token). The backend saves `sellers.dg_tenant_id`, hands the session to the token broker, and gives the app only our own tokens. Our ID (`sellers.id`) stays the primary key everywhere; `dg_tenant_id` is just a column.
+Sign-in is phone + OTP, sent and checked by DigiCatalog's login endpoints through our backend (`modules/auth/otp.ts`; contract and gaps in `integrations/digicatalog/ASSUMPTIONS.md`). DigiCatalog's verify reply gives the seller's user ID (stored as `dg_tenant_id`) and a DigiCatalog session (2 h access token, 72 h rotating refresh token). Login works only for a phone that already has a DigiCatalog account; otherwise the app gets `PHONE_NOT_REGISTERED`. DigiCatalog signup is not wired (see Open decisions). The backend saves `sellers.dg_tenant_id`, hands the session to the token broker, and gives the app only our own tokens. Our ID (`sellers.id`) stays the primary key everywhere; `dg_tenant_id` is just a column.
 
 **Token broker** (`integrations/digicatalog/session.ts`): `saveDgSession` / `dgAccessToken(sellerId)`. Every DigiCatalog call made for a seller gets its token from `dgAccessToken`, which refreshes it shortly before expiry (one caller at a time, Redis lock) and throws `DgSessionExpiredError` when the seller must sign in again. Sessions are never tied to our tokens, never sent to the app, never stored in Postgres. Local and test: Redis `dg:session:<sellerId>`. Staging and production: Secret Manager `dg-session-<sellerId>` (agreed, not built yet; needs `@google-cloud/secret-manager`).
 
@@ -145,6 +148,7 @@ After first sign-in the app calls `POST /v1/sellers/register`. It saves the prof
 
 ## Open decisions: ask, don't pick
 
+- DigiCatalog signup for farmers: it needs a verified email and a password, which breaks voice-only. Ask DigiCatalog for a phone-only signup; role will be `seller`
 - Pilot languages (decides whether Sarvam's TTS language list is enough)
 - LLM provider (Claude vs Gemini bake-off)
 - Speech provider final choice (Sarvam proposed; Bhashini access being explored)

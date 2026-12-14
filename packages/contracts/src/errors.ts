@@ -9,6 +9,7 @@ export const errorCodes = {
   OTP_EXPIRED: { status: 400, title: 'No active OTP; request a new one' },
   OTP_INVALID: { status: 400, title: 'OTP does not match' },
   OTP_ATTEMPTS_EXCEEDED: { status: 400, title: 'Too many wrong OTPs; request a new one' },
+  PHONE_NOT_REGISTERED: { status: 404, title: 'No DigiCatalog account for this phone; signup is not available yet' },
   RATE_LIMITED: { status: 429, title: 'Too many requests; try again later' },
   UPSTREAM_UNAVAILABLE: { status: 503, title: 'A partner system is not responding; try again later' },
   IDEMPOTENCY_KEY_REQUIRED: { status: 400, title: 'Idempotency-Key header is missing or malformed' },

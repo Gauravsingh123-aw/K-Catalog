@@ -1,4 +1,5 @@
 # Local dev: postgres + redis. Host ports avoid 5432/6379 clashes.
+# Logs (opt-in): `--profile logs` adds Loki + Alloy + Grafana; Grafana on http://localhost:3300.
 services:
   postgres:
     image: postgres:17-alpine
@@ -14,5 +15,72 @@ services:
   redis:
     image: redis:7-alpine
     ports: ["127.0.0.1:6380:6379"]
+
+  # The api and worker write JSON logs to ../logs/{server,worker}.log (LOG_DIR); Alloy tails them into Loki.
+  loki:
+    image: grafana/loki:3.7.10 # image's default config: single binary, filesystem storage
+    profiles: [logs]
+  alloy:
+    image: grafana/alloy:v1.21.3
+    profiles: [logs]
+    command: run /etc/alloy/config.alloy
+    configs: [{ source: alloy, target: /etc/alloy/config.alloy }]
+    volumes: ["../logs:/var/log/kisan:ro"]
+  grafana:
+    image: grafana/grafana:13.2.6
+    profiles: [logs]
+    ports: ["127.0.0.1:3300:3000"]
+    environment:
+      # Dev only: no login, bound to 127.0.0.1.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+    configs: [{ source: grafana-loki, target: /etc/grafana/provisioning/datasources/loki.yaml }]
+
+configs:
+  alloy:
+    content: |
+      local.file_match "kisan" {
+        path_targets = [
+          {"__path__" = "/var/log/kisan/server.log", "job" = "kisan", "service" = "api"},
+          {"__path__" = "/var/log/kisan/worker.log", "job" = "kisan", "service" = "worker"},
+        ]
+      }
+      loki.source.file "kisan" {
+        targets    = local.file_match.kisan.targets
+        forward_to = [loki.process.kisan.receiver]
+      }
+      // pino lines are JSON: index level as a label (pino's 10..60 renamed so Grafana colours it), use pino's time.
+      loki.process "kisan" {
+        stage.json {
+          expressions = { level = "level", time = "time" }
+        }
+        stage.template {
+          source   = "level"
+          template = `{{ if eq .Value "10" }}trace{{ else if eq .Value "20" }}debug{{ else if eq .Value "30" }}info{{ else if eq .Value "40" }}warn{{ else if eq .Value "50" }}error{{ else }}fatal{{ end }}`
+        }
+        stage.labels {
+          values = { level = "" }
+        }
+        stage.timestamp {
+          source = "time"
+          format = "UnixMs"
+        }
+        forward_to = [loki.write.local.receiver]
+      }
+      loki.write "local" {
+        endpoint {
+          url = "http://loki:3100/loki/api/v1/push"
+        }
+      }
+  grafana-loki:
+    content: |
+      apiVersion: 1
+      datasources:
+        - name: Loki
+          type: loki
+          url: http://loki:3100
+          isDefault: true
+
 volumes:
   pgdata:

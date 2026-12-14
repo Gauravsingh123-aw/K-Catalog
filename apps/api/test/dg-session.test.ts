@@ -23,13 +23,13 @@ describe('DigiCatalog token broker', () => {
     await save(id, Date.now() + 60_000); // inside the 5 min margin
     const [a, b, c] = await Promise.all([dgAccessToken(id), dgAccessToken(id), dgAccessToken(id)]);
     expect(mock.refreshCalls).toEqual([`rt-${id}`]);
-    expect(a).toMatch(/^dg-at-/);
+    expect(a).toMatch(/\.dg-at-\d+$/);
     expect(b).toBe(a);
     expect(c).toBe(a);
     const s = await stored(id);
     expect(s.accessToken).toBe(a);
-    expect(s.refreshToken).toMatch(/^dg-rt-/);
-    expect(s.accessExpiresAt).toBeGreaterThan(Date.now() + 71 * 3600_000);
+    expect(s.refreshToken).toMatch(/\.dg-rt-\d+$/);
+    expect(s.accessExpiresAt).toBeGreaterThan(Date.now() + 1.9 * 3600_000);
   });
 
   it('a dead refresh token ends the session: DgSessionExpiredError and the session is deleted', async () => {

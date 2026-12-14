@@ -1,0 +1,108 @@
+{
+  "info": {
+    "name": "Kisan API (local)",
+    "description": "Sign-in and seller registration against the local backend (`pnpm dev`). Run the requests top to bottom: Verify OTP saves the tokens for the rest. Local dev uses DigiCatalog dev with OTP bypass: OTP 000000, and the phone must have a DigiCatalog dev account. With the offline mock (pnpm --filter api mock:digicatalog) the OTP is 123456.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:4000" },
+    { "key": "phone", "value": "9876543210" },
+    { "key": "deviceId", "value": "test-device-001" },
+    { "key": "otp", "value": "000000" },
+    { "key": "accessToken", "value": "" },
+    { "key": "refreshToken", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "request": { "method": "GET", "url": "{{baseUrl}}/healthz" }
+    },
+    {
+      "name": "1. Send OTP",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/v1/auth/otp/send",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"deviceId\": \"{{deviceId}}\"\n}" }
+      }
+    },
+    {
+      "name": "2. Verify OTP",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 200) {",
+              "  const b = pm.response.json();",
+              "  pm.collectionVariables.set('accessToken', b.accessToken);",
+              "  pm.collectionVariables.set('refreshToken', b.refreshToken);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/v1/auth/otp/verify",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"deviceId\": \"{{deviceId}}\",\n  \"otp\": \"{{otp}}\",\n  \"language\": \"hi\"\n}" }
+      }
+    },
+    {
+      "name": "3. Me",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/v1/me",
+        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }]
+      }
+    },
+    {
+      "name": "4. Register seller",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/v1/sellers/register",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" },
+          { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"name\": \"Ramesh Kumar\",\n  \"pincode\": \"110001\"\n}" }
+      }
+    },
+    {
+      "name": "5. Refresh tokens",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 200) {",
+              "  const b = pm.response.json();",
+              "  pm.collectionVariables.set('accessToken', b.accessToken);",
+              "  pm.collectionVariables.set('refreshToken', b.refreshToken);",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/v1/auth/refresh",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "{{$guid}}" }
+        ],
+        "body": { "mode": "raw", "raw": "{\n  \"refreshToken\": \"{{refreshToken}}\",\n  \"deviceId\": \"{{deviceId}}\"\n}" }
+      }
+    }
+  ]
+}

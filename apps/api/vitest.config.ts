@@ -7,7 +7,6 @@ Object.assign(process.env, {
   REDIS_URL: 'redis://localhost:6380/1',
   JWT_SECRET: 'test-secret-test-secret-test-secret-123',
   DIGICATALOG_BASE_URL: 'http://digicatalog.test',
-  DIGICATALOG_API_KEY: 'test',
   COSBO_BASE_URL: 'http://cosbo.test',
   COSBO_API_KEY: 'test',
 });

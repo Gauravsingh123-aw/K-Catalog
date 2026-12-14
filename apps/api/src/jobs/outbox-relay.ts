@@ -3,6 +3,7 @@ import { db } from '../db';
 import { auditLog, outbox, sellers } from '../db/schema';
 import * as cosbo from '../integrations/cosbo';
 import { CircuitOpenError } from '../integrations/circuit-breaker';
+import { log, requestContext } from '../log';
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 const MAX_ATTEMPTS = 8;
@@ -35,9 +36,11 @@ export async function relayOutbox(batch = 10): Promise<number> {
       try {
         const handler = handlers[row.kind];
         if (!handler) throw new Error(`no handler for ${row.kind}`);
-        await tx.transaction(async (sp) => handler(row.payload, row.idempotencyKey, sp)); // savepoint per row
+        // reqId outbox:<id> ties this row's outgoing calls together in the logs.
+        await requestContext.run({ reqId: `outbox:${row.id}` }, () => tx.transaction(async (sp) => handler(row.payload, row.idempotencyKey, sp))); // savepoint per row
         await tx.update(outbox).set({ status: 'done', attempts: row.attempts + 1, lastError: null }).where(eq(outbox.id, row.id));
       } catch (e) {
+        log.warn({ reqId: `outbox:${row.id}`, kind: row.kind, attempts: row.attempts + 1, error: errorText(e) }, 'outbox row failed');
         if (e instanceof CircuitOpenError) {
           // Nothing was sent: wait for the circuit, don't spend one of the row's attempts.
           await tx.update(outbox).set({ nextAttemptAt: e.retryAt, lastError: errorText(e) }).where(eq(outbox.id, row.id));

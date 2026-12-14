@@ -67,7 +67,6 @@ describe('auth', () => {
     const phone = newPhone();
     expect((await post('/v1/auth/otp/send', { phone, deviceId: dev })).statusCode).toBe(200);
     expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: '000000' }))).toBe('OTP_INVALID');
-    expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: '111111' }))).toBe('OTP_EXPIRED');
     expect(code(await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: '222222' }))).toBe('OTP_ATTEMPTS_EXCEEDED');
     expect((await post('/v1/auth/otp/verify', { phone, deviceId: dev, otp: OTP })).statusCode).toBe(200);
     // consumed: verifying again needs a new send
@@ -79,10 +78,19 @@ describe('auth', () => {
     const [row] = await db.select().from(sellers).where(eq(sellers.id, res.seller.id));
     expect(row!.dgTenantId).toBe(`tenant-${res.seller.phone}`);
     const session = JSON.parse((await redis.get(`dg:session:${res.seller.id}`))!);
-    expect(session).toMatchObject({ accessToken: expect.stringMatching(/^dg-at-/), refreshToken: expect.stringMatching(/^dg-rt-/) });
-    expect(session.accessExpiresAt).toBeGreaterThan(Date.now() + 71 * 3600_000);
+    expect(session).toMatchObject({ accessToken: expect.stringMatching(/\.dg-at-\d+$/), refreshToken: expect.stringMatching(/\.dg-rt-\d+$/) });
+    expect(session.accessExpiresAt).toBeGreaterThan(Date.now() + 1.9 * 3600_000); // 2 h, from the JWT exp
+    expect(await redis.ttl(`dg:session:${res.seller.id}`)).toBeGreaterThan(71 * 3600); // refresh token lifetime
     expect(JSON.stringify(res)).not.toMatch(/dg-at-|dg-rt-|tenant-/);
     expect(res.seller.registration.digicatalog).toBe('registered');
+  });
+
+  it('PHONE_NOT_REGISTERED when DigiCatalog has no account for the phone', async () => {
+    const phone = newPhone();
+    mock.unregistered.add(`+91${phone}`);
+    const res = await post('/v1/auth/otp/send', { phone, deviceId: dev });
+    expect(res.statusCode).toBe(404);
+    expect(code(res)).toBe('PHONE_NOT_REGISTERED');
   });
 
   it('UPSTREAM_UNAVAILABLE when DigiCatalog is down', async () => {

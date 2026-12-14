@@ -5,16 +5,20 @@ import { HttpStatusError, isOutage } from '../../integrations/http';
 
 // DigiCatalog sends and checks the OTP (its SMS sender is DLT-registered). We keep the rate limits and
 // bind the OTP to the device that asked for it.
-export const OTP_TTL_SEC = 5 * 60; // assumed DigiCatalog OTP lifetime; see digicatalog/ASSUMPTIONS.md
+export const OTP_TTL_SEC = 150; // DigiCatalog OTP lifetime
 const SEND_WINDOW_SEC = 10 * 60;
 const SEND_LIMITS = { phone: 3, device: 5, ip: 20 }; // per SEND_WINDOW_SEC
-const DG_OTP_CODES = ['OTP_INVALID', 'OTP_EXPIRED', 'OTP_ATTEMPTS_EXCEEDED'] as const;
 
 const deviceKey = (phone: string) => `otp:dev:${phone}`;
 
-// DigiCatalog failures become codes the app can speak: a wrong OTP, or "try again later".
+// DigiCatalog failures become codes the app can speak. DigiCatalog has one code for a wrong or expired OTP.
+// ponytail: attempts-exceeded is matched on its message until DigiCatalog confirms its status and errorCode.
 function fromDigicatalog(e: unknown): never {
-  if (e instanceof HttpStatusError && DG_OTP_CODES.includes(e.code as never)) throw new AppError(e.code as (typeof DG_OTP_CODES)[number]);
+  if (e instanceof HttpStatusError) {
+    if (/too many attempts/i.test(e.upstreamMessage ?? '')) throw new AppError('OTP_ATTEMPTS_EXCEEDED');
+    if (e.code === 'AUTH_000') throw new AppError('OTP_INVALID');
+    if (e.code === 'GEN_404') throw new AppError('PHONE_NOT_REGISTERED');
+  }
   if (isOutage(e)) throw new AppError('UPSTREAM_UNAVAILABLE');
   throw e; // any other 4xx is a contract mismatch on our side: 500
 }

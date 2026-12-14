@@ -1,52 +1,49 @@
 import { z } from 'zod';
+import { decodeJwt } from 'jose';
 import { config } from '../../config';
 import { postJson } from '../http';
 import { circuitBreaker } from '../circuit-breaker';
 
+// Contract: "Registration & login API contract" (see ASSUMPTIONS.md). DIGICATALOG_BASE_URL ends in /catalog/api/v1.
+// Sign-in calls carry no auth header; refresh carries the seller's (possibly expired) access token.
 const breaker = circuitBreaker('digicatalog');
 const url = (path: string) => `${config.DIGICATALOG_BASE_URL}${path}`;
 
-// Assumed contract; see ASSUMPTIONS.md. Login endpoints are called with the programme key.
-const tokensResponse = z.object({
-  access_token: z.string().min(1),
-  refresh_token: z.string().min(1).optional(), // absent on refresh = keep the old one
-  expires_in: z.number().int().positive(), // access token lifetime, seconds (72 h)
-  refresh_expires_in: z.number().int().positive().optional(),
+// Every reply is { success, message, data }. success: false on a 2xx fails the parse: a contract error, not a pass.
+const ok = <T extends z.ZodType>(data: T) => z.object({ success: z.literal(true), data });
+
+// The session payload returned by OTP verify and refresh. Lifetimes are not in the body: read from the JWTs.
+const session = z.object({
+  token: z.string().min(1),
+  refresh_token: z.string().min(1),
+  user: z.object({ id: z.string().min(1) }), // = JWT sub = user_id; stored as sellers.dg_tenant_id
 });
 
 export type DgTokens = { accessToken: string; refreshToken: string; accessExpiresAt: number; refreshExpiresInSec?: number };
 
-const toTokens = (r: z.infer<typeof tokensResponse>, oldRefresh?: string): DgTokens => ({
-  accessToken: r.access_token,
-  refreshToken: r.refresh_token ?? oldRefresh!,
-  accessExpiresAt: Date.now() + r.expires_in * 1000,
-  refreshExpiresInSec: r.refresh_expires_in,
+const expMs = (jwt: string) => (decodeJwt(jwt).exp ?? 0) * 1000;
+const toTokens = (s: z.infer<typeof session>): DgTokens => ({
+  accessToken: s.token,
+  refreshToken: s.refresh_token,
+  accessExpiresAt: expMs(s.token), // 2 h
+  refreshExpiresInSec: Math.max(1, Math.floor((expMs(s.refresh_token) - Date.now()) / 1000)), // 72 h
 });
 
-// DigiCatalog sends the OTP SMS from its DLT-registered sender.
+// Login only. A phone with no DigiCatalog account -> HttpStatusError 404 GEN_404.
+// DigiCatalog sends the SMS from its DLT-registered sender; is_bypass (dev/uat only) skips the SMS.
 export async function sendOtp(phone: string) {
-  await postJson(url('/v1/auth/otp/send'), { breaker, bearer: config.DIGICATALOG_API_KEY, body: { phone }, response: z.unknown() });
+  const body = { phone, purpose: 'login', ...(config.DIGICATALOG_OTP_BYPASS && { is_bypass: true }) };
+  await postJson(url('/auth/otp/start'), { breaker, body, response: ok(z.unknown()) });
 }
 
-// Creates the DigiCatalog account on first use. A wrong OTP throws HttpStatusError with code
-// OTP_INVALID | OTP_EXPIRED | OTP_ATTEMPTS_EXCEEDED.
-export async function verifyOtp(phone: string, otp: string) {
-  const res = await postJson(url('/v1/auth/otp/verify'), {
-    breaker,
-    bearer: config.DIGICATALOG_API_KEY,
-    body: { phone, otp },
-    response: tokensResponse.extend({ tenant_id: z.string().min(1), refresh_token: z.string().min(1) }),
-  });
-  return { tenantId: res.tenant_id, tokens: toTokens(res) };
+// Wrong or expired OTP -> HttpStatusError 401 AUTH_000. Over 5 attempts -> message "too many attempts..." (status TBC).
+export async function verifyOtp(phone: string, code: string) {
+  const res = await postJson(url('/auth/otp/verify'), { breaker, body: { phone, purpose: 'login', code }, response: ok(session) });
+  return { tenantId: res.data.user.id, tokens: toTokens(res.data) };
 }
 
-// A dead refresh token throws HttpStatusError 401.
-export async function refreshTokens(refreshToken: string) {
-  const res = await postJson(url('/v1/auth/token/refresh'), {
-    breaker,
-    bearer: config.DIGICATALOG_API_KEY,
-    body: { refresh_token: refreshToken },
-    response: tokensResponse,
-  });
-  return toTokens(res, refreshToken);
+// Rotates: the old refresh token is dead afterwards. A dead session -> HttpStatusError 401.
+export async function refreshTokens(accessToken: string, refreshToken: string) {
+  const res = await postJson(url('/auth/refresh'), { breaker, bearer: accessToken, body: { refresh_token: refreshToken }, response: ok(session) });
+  return toTokens(res.data);
 }
