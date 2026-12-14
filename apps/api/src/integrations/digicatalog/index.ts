@@ -47,3 +47,8 @@ export async function refreshTokens(accessToken: string, refreshToken: string) {
   const res = await postJson(url('/auth/refresh'), { breaker, bearer: accessToken, body: { refresh_token: refreshToken }, response: ok(session) });
   return toTokens(res.data);
 }
+
+// The 2xx reply is not documented: an empty body is fine, success: false is not.
+export async function logout(accessToken: string) {
+  await postJson(url('/users/logout'), { breaker, bearer: accessToken, body: undefined, response: z.object({ success: z.literal(true) }).optional() });
+}

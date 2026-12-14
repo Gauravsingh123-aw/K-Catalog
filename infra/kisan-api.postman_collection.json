@@ -1,21 +1,62 @@
 {
   "info": {
-    "name": "Kisan API (local)",
-    "description": "Sign-in and seller registration against the local backend (`pnpm dev`). Run the requests top to bottom: Verify OTP saves the tokens for the rest. Local dev uses DigiCatalog dev with OTP bypass: OTP 000000, and the phone must have a DigiCatalog dev account. With the offline mock (pnpm --filter api mock:digicatalog) the OTP is 123456.",
+    "name": "Kisan API",
+    "description": "Every endpoint of the Kisan backend. Local: `pnpm dev`, then run top to bottom. Verify OTP saves the tokens. Local dev uses DigiCatalog dev with OTP bypass: OTP 000000, and the phone must have a DigiCatalog dev account. With the offline mock (pnpm --filter api mock:digicatalog) the OTP is 123456.\n\nPhoto requests: pick JPEG or PNG files in the body's `photos` rows. Repeat Poll run until it returns `ready`; it saves productId. Load product saves the product and its stored photos, and Save draft and Submit send them back whole: always load first, because whatever is left out is removed. Create brand, Upload photos, Save draft and both Submits create or change data in DigiCatalog.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
-    { "key": "baseUrl", "value": "http://localhost:4000" },
-    { "key": "phone", "value": "9876543210" },
-    { "key": "deviceId", "value": "test-device-001" },
-    { "key": "otp", "value": "000000" },
-    { "key": "accessToken", "value": "" },
-    { "key": "refreshToken", "value": "" }
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:4000"
+    },
+    {
+      "key": "phone",
+      "value": "9876543210"
+    },
+    {
+      "key": "deviceId",
+      "value": "test-device-001"
+    },
+    {
+      "key": "otp",
+      "value": "000000"
+    },
+    {
+      "key": "accessToken",
+      "value": ""
+    },
+    {
+      "key": "refreshToken",
+      "value": ""
+    },
+    {
+      "key": "runId",
+      "value": ""
+    },
+    {
+      "key": "productId",
+      "value": ""
+    },
+    {
+      "key": "product",
+      "value": ""
+    },
+    {
+      "key": "imageRefs",
+      "value": ""
+    },
+    {
+      "key": "turn",
+      "value": ""
+    }
   ],
   "item": [
     {
       "name": "Health",
-      "request": { "method": "GET", "url": "{{baseUrl}}/healthz" }
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/healthz"
+      }
     },
     {
       "name": "1. Send OTP",
@@ -23,10 +64,19 @@
         "method": "POST",
         "url": "{{baseUrl}}/v1/auth/otp/send",
         "header": [
-          { "key": "Content-Type", "value": "application/json" },
-          { "key": "Idempotency-Key", "value": "{{$guid}}" }
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}"
+          }
         ],
-        "body": { "mode": "raw", "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"deviceId\": \"{{deviceId}}\"\n}" }
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"deviceId\": \"{{deviceId}}\"\n}"
+        }
       }
     },
     {
@@ -50,10 +100,19 @@
         "method": "POST",
         "url": "{{baseUrl}}/v1/auth/otp/verify",
         "header": [
-          { "key": "Content-Type", "value": "application/json" },
-          { "key": "Idempotency-Key", "value": "{{$guid}}" }
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}"
+          }
         ],
-        "body": { "mode": "raw", "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"deviceId\": \"{{deviceId}}\",\n  \"otp\": \"{{otp}}\",\n  \"language\": \"hi\"\n}" }
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"phone\": \"{{phone}}\",\n  \"deviceId\": \"{{deviceId}}\",\n  \"otp\": \"{{otp}}\",\n  \"language\": \"hi\"\n}"
+        }
       }
     },
     {
@@ -61,7 +120,12 @@
       "request": {
         "method": "GET",
         "url": "{{baseUrl}}/v1/me",
-        "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }]
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          }
+        ]
       }
     },
     {
@@ -70,11 +134,23 @@
         "method": "POST",
         "url": "{{baseUrl}}/v1/sellers/register",
         "header": [
-          { "key": "Content-Type", "value": "application/json" },
-          { "key": "Idempotency-Key", "value": "{{$guid}}" },
-          { "key": "Authorization", "value": "Bearer {{accessToken}}" }
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          }
         ],
-        "body": { "mode": "raw", "raw": "{\n  \"name\": \"Ramesh Kumar\",\n  \"pincode\": \"110001\"\n}" }
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"name\": \"Ramesh Kumar\",\n  \"pincode\": \"110001\"\n}"
+        }
       }
     },
     {
@@ -98,10 +174,559 @@
         "method": "POST",
         "url": "{{baseUrl}}/v1/auth/refresh",
         "header": [
-          { "key": "Content-Type", "value": "application/json" },
-          { "key": "Idempotency-Key", "value": "{{$guid}}" }
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}"
+          }
         ],
-        "body": { "mode": "raw", "raw": "{\n  \"refreshToken\": \"{{refreshToken}}\",\n  \"deviceId\": \"{{deviceId}}\"\n}" }
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"refreshToken\": \"{{refreshToken}}\",\n  \"deviceId\": \"{{deviceId}}\"\n}"
+        }
+      }
+    },
+    {
+      "name": "Add product from photos",
+      "item": [
+        {
+          "name": "1. Extract from photos",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/catalog/ai/extract",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "photos",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "2. Categories",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/catalog/categories",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "2. Sub-categories",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/catalog/categories/20/sub-categories",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "3. Find brand",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/brands?name=Parle",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "3a. Create brand",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/brands",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Ramesh Farms\"\n}"
+            }
+          }
+        },
+        {
+          "name": "4. Duplicates",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/catalog/duplicates?title=Parle-G&brand=Parle",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "5. Upload photos",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const v = pm.response.code < 300 && pm.response.json().runId;",
+                  "if (v) pm.collectionVariables.set('runId', v);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/products",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "categoryId",
+                  "type": "text",
+                  "value": "20"
+                },
+                {
+                  "key": "photos",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "6. Poll run",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const v = pm.response.code < 300 && pm.response.json().productId;",
+                  "if (v) {",
+                  "  pm.collectionVariables.set('productId', v);",
+                  "  pm.collectionVariables.set('product', ''); // a new product: load it before saving",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/products/runs/{{runId}}",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "7. Load product",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/products/{{productId}}",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (pm.response.code === 200) {",
+                  "  const b = pm.response.json();",
+                  "  pm.collectionVariables.set('product', JSON.stringify(b.product));",
+                  "  pm.collectionVariables.set('imageRefs', JSON.stringify(b.imageRefs));",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "8. Template",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/catalog/template?category=Grocery&subCategory=Biscuits%20%26%20Cookies",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "8. Claim options",
+          "request": {
+            "method": "GET",
+            "url": "{{baseUrl}}/v1/catalog/claim-categories",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              }
+            ]
+          }
+        },
+        {
+          "name": "9. Image tags",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/catalog/ai/image-tags",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "photos",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "9. Claims",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/catalog/ai/claims",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "photos",
+                  "type": "file",
+                  "src": []
+                },
+                {
+                  "key": "product",
+                  "type": "text",
+                  "value": "{\"title\":\"Desi Ghee\"}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "9. Improve text",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/catalog/ai/text",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"field\": \"title\",\n  \"product\": {\n    \"title\": \"Desi Ghee\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "9. Improve photo",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/catalog/ai/image",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "photos",
+                  "type": "file",
+                  "src": []
+                },
+                {
+                  "key": "product",
+                  "type": "text",
+                  "value": "{\"title\":\"Desi Ghee\"}"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "10. Quality",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/catalog/quality",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"product\": {\n    \"title\": \"Desi Ghee\"\n  }\n}"
+            }
+          }
+        },
+        {
+          "name": "11. Save draft",
+          "request": {
+            "method": "PUT",
+            "url": "{{baseUrl}}/v1/products/{{productId}}/draft",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"turn\": {{turn}},\n  \"product\": {{product}},\n  \"imageRefs\": {{imageRefs}}\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('product')) throw new Error('Run 7. Load product first: the whole product is sent back');",
+                  "pm.collectionVariables.set('turn', Math.floor(Date.now() / 1000)); // always newer than the last draft"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "11. Submit",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/products/{{productId}}/submit",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "product",
+                  "type": "text",
+                  "value": "{{product}}"
+                },
+                {
+                  "key": "imageRefs",
+                  "type": "text",
+                  "value": "{{imageRefs}}"
+                },
+                {
+                  "key": "photos",
+                  "type": "file",
+                  "src": [],
+                  "disabled": true,
+                  "description": "New photos, placed after imageRefs"
+                },
+                {
+                  "key": "claims",
+                  "type": "text",
+                  "value": "[{\"name\":\"Organic\",\"category\":\"Quality Claims\",\"document\":0}]",
+                  "disabled": true,
+                  "description": "document = position in documents"
+                },
+                {
+                  "key": "documents",
+                  "type": "file",
+                  "src": [],
+                  "disabled": true,
+                  "description": "Claim evidence: PDF, JPEG or PNG"
+                }
+              ]
+            }
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "if (!pm.collectionVariables.get('product')) throw new Error('Run 7. Load product first: the whole product is sent back');"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "12. Submit with variants",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/v1/products/variants",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{accessToken}}"
+              },
+              {
+                "key": "Idempotency-Key",
+                "value": "{{$guid}}"
+              }
+            ],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "items",
+                  "type": "text",
+                  "value": "[{\"product\":{\"title\":\"Rice\"},\"imageRefs\":[],\"photos\":[0]},{\"product\":{\"title\":\"Rice\",\"net_weight\":250},\"imageRefs\":[],\"photos\":[0]}]"
+                },
+                {
+                  "key": "photos",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Logout",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 204) {",
+              "  pm.collectionVariables.set('accessToken', '');",
+              "  pm.collectionVariables.set('refreshToken', '');",
+              "}"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/v1/auth/logout",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{accessToken}}"
+          },
+          {
+            "key": "Idempotency-Key",
+            "value": "{{$guid}}"
+          }
+        ]
       }
     }
   ]

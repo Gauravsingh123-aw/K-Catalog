@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { expect } from 'vitest';
-import { MockAgent, setGlobalDispatcher } from 'undici';
+import { FormData, MockAgent, setGlobalDispatcher } from 'undici';
 import { buildApp } from '../src/app';
 
 export const app = buildApp();
@@ -43,12 +43,14 @@ const dgError = (statusCode: number, errorCode: string, message: string) => ({ s
 export const mock = {
   sent: { cosbo: [] as { body: any; idem: string }[] },
   refreshCalls: [] as string[],
+  logoutCalls: [] as string[], // bearer tokens
   deadRefreshTokens: new Set<string>(),
   unregistered: new Set<string>(),
   fail: { dg: 0, cosbo: 0 },
   reset() {
     mock.sent = { cosbo: [] };
     mock.refreshCalls = [];
+    mock.logoutCalls = [];
     mock.deadRefreshTokens.clear();
     mock.unregistered.clear();
     mock.fail = { dg: 0, cosbo: 0 };
@@ -78,6 +80,29 @@ reply(DG, '/auth/refresh', dg(({ refresh_token }, headers) => {
   if (!headers.authorization?.startsWith('Bearer ') || mock.deadRefreshTokens.has(refresh_token)) return dgError(401, 'AUTH_001', 'invalid refresh token');
   return { statusCode: 200, data: session('tenant-refreshed') };
 }));
+
+agent.get(DG).intercept({ path: '/users/logout', method: 'POST' }).reply((o) => {
+  mock.logoutCalls.push(String((o.headers as Record<string, string>).authorization));
+  return { statusCode: mock.fail.dg || 200, data: { success: !mock.fail.dg, message: '' } };
+}).persist();
+
+// DigiCatalog add-product calls: a test sets dgCatalog['METHOD /path'] to the JSON (or { status, body }) to answer with;
+// anything not set is a 404. Every call is recorded with its query, parsed body and bearer token.
+export type DgCall = { call: string; query: Record<string, string>; body: any; auth: string; idem?: string };
+export const dgCalls: DgCall[] = [];
+export const dgCatalog: Record<string, unknown> = {};
+for (const method of ['GET', 'POST'] as const) {
+  agent.get(DG).intercept({ path: (p) => /^\/(intelligence|backoffice|distribution|intake)\//.test(p), method }).reply((o) => {
+    const u = new URL(o.path, DG);
+    const headers = o.headers as Record<string, string>;
+    const body = o.body instanceof FormData ? Object.fromEntries(o.body) : o.body ? JSON.parse(String(o.body)) : undefined;
+    const call = `${method} ${u.pathname}`;
+    dgCalls.push({ call, query: Object.fromEntries(u.searchParams), body, auth: headers.authorization!, idem: headers['idempotency-key'] });
+    const answer = dgCatalog[call] as any;
+    if (answer === undefined) return { statusCode: 404, data: { success: false, errorCode: 'GEN_404', message: 'not found' } };
+    return answer.status ? { statusCode: answer.status, data: answer.body ?? {} } : { statusCode: 200, data: answer };
+  }).persist();
+}
 reply('http://cosbo.test', '/v1/sellers', (body, headers) => {
   mock.sent.cosbo.push({ body, idem: headers['idempotency-key']! });
   if (mock.fail.cosbo) return { statusCode: mock.fail.cosbo, data: {} };

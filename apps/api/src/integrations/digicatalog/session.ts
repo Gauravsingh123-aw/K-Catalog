@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { redis } from '../../redis';
 import { HttpStatusError } from '../http';
-import { refreshTokens, type DgTokens } from '.';
+import { logout, refreshTokens, type DgTokens } from '.';
 
 // Token broker: the seller's DigiCatalog session, held by the backend only. Never sent to the app,
 // never tied to our own tokens. Keyed by our seller ID.
@@ -18,8 +18,8 @@ const LOCK_MS = 30_000; // longer than one refresh call can take (10 s headers +
 
 export class DgSessionExpiredError extends Error {
   override name = 'DgSessionExpiredError';
-  constructor(public sellerId: string) {
-    super('DigiCatalog session expired; the seller must sign in again');
+  constructor(public sellerId: string, cause?: unknown) {
+    super('DigiCatalog session expired; the seller must sign in again', { cause });
   }
 }
 
@@ -56,6 +56,13 @@ export async function dgAccessToken(sellerId: string): Promise<string> {
   throw new Error('DigiCatalog token refresh is still running');
 }
 
+// Logs the seller out of DigiCatalog. Our copy is gone even when DigiCatalog cannot be reached, and it is deleted
+// before the logout call, so a quick new sign-in's session is not deleted with it.
+export async function endDgSession(sellerId: string) {
+  const token = await dgAccessToken(sellerId).finally(() => redis.del(key(sellerId)));
+  await logout(token);
+}
+
 async function refresh(sellerId: string, { accessToken, refreshToken }: Stored) {
   try {
     const tokens = await refreshTokens(accessToken, refreshToken);
@@ -64,7 +71,7 @@ async function refresh(sellerId: string, { accessToken, refreshToken }: Stored) 
   } catch (e) {
     if (e instanceof HttpStatusError && e.status === 401) {
       await redis.del(key(sellerId));
-      throw new DgSessionExpiredError(sellerId);
+      throw new DgSessionExpiredError(sellerId, e);
     }
     throw e; // outage: the session is kept, the caller retries later
   }

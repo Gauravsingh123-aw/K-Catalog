@@ -1,4 +1,4 @@
-import { index, integer, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { index, integer, jsonb, pgTable, primaryKey, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
 const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull().defaultNow();
 
@@ -16,6 +16,19 @@ export const sellers = pgTable('sellers', {
   createdAt: createdAt(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 });
+
+// References to DigiCatalog products, never their content.
+// ponytail: only the draft turn for now; status, run id and cosbo_ack_at come with modules/golive.
+export const productRefs = pgTable(
+  'product_refs',
+  {
+    sellerId: uuid('seller_id').notNull().references(() => sellers.id),
+    dgProductId: text('dg_product_id').notNull(), // a product id, or a quarantine id (q-...)
+    lastTurn: integer('last_turn').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.sellerId, t.dgProductId] })],
+);
 
 // Calls that change state outside our system. Written in the same transaction as our own change.
 export const outbox = pgTable(

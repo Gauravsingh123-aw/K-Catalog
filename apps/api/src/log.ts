@@ -31,10 +31,12 @@ const PHONE_KEY = /phone|mobile/i;
 // A copy of a body that is safe to log: secrets replaced, phones masked to the last 4 digits.
 // DigiCatalog sends the OTP as `code`, so an all-digit `code` is treated as an OTP.
 export function scrub(v: unknown, key = ''): unknown {
+  if (v instanceof Uint8Array) return `[${v.length} bytes]`; // an uploaded photo
   if (Array.isArray(v)) return v.map((x) => scrub(x, key));
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, scrub(x, k)]));
   if (typeof v !== 'string' && typeof v !== 'number') return v;
   if (SECRET_KEY.test(key) || (key === 'code' && /^\d{4,8}$/.test(String(v)))) return '[redacted]';
   if (PHONE_KEY.test(key)) return String(v).replace(/\d(?=\d{4})/g, '*');
+  if (typeof v === 'string' && v.length > 2000) return `${v.slice(0, 100)}... [${v.length} chars]`; // base64 images
   return v;
 }

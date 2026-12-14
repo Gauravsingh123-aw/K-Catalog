@@ -1,3 +1,4 @@
+import type { ErrorCode } from '@kisan/contracts';
 import { redis, hitLimit } from '../../redis';
 import { AppError } from '../../errors';
 import * as digicatalog from '../../integrations/digicatalog';
@@ -14,13 +15,14 @@ const deviceKey = (phone: string) => `otp:dev:${phone}`;
 // DigiCatalog failures become codes the app can speak. DigiCatalog has one code for a wrong or expired OTP.
 // ponytail: attempts-exceeded is matched on its message until DigiCatalog confirms its status and errorCode.
 function fromDigicatalog(e: unknown): never {
+  const as = (code: ErrorCode, detail?: string) => new AppError(code, detail, undefined, e);
   if (e instanceof HttpStatusError) {
-    if (/too many attempts/i.test(e.upstreamMessage ?? '')) throw new AppError('OTP_ATTEMPTS_EXCEEDED');
-    if (e.code === 'AUTH_000') throw new AppError('OTP_INVALID');
-    if (e.code === 'GEN_404') throw new AppError('PHONE_NOT_REGISTERED');
+    if (/too many attempts/i.test(e.upstreamMessage ?? '')) throw as('OTP_ATTEMPTS_EXCEEDED');
+    if (e.code === 'AUTH_000') throw as('OTP_INVALID');
+    if (e.code === 'GEN_404') throw as('PHONE_NOT_REGISTERED');
   }
-  if (isOutage(e)) throw new AppError('UPSTREAM_UNAVAILABLE');
-  throw e; // any other 4xx is a contract mismatch on our side: 500
+  if (isOutage(e)) throw as('UPSTREAM_UNAVAILABLE');
+  throw as('CATALOG_REJECTED', (e as HttpStatusError).upstreamMessage);
 }
 
 // ponytail: Play Integrity token not checked yet; required before production (CLAUDE.md security).

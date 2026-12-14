@@ -32,7 +32,7 @@ Do not break these. If a task seems to need it, stop and ask.
 | Database | PostgreSQL (Cloud SQL), Drizzle ORM (postgres.js driver), drizzle-kit migrations |
 | Jobs | BullMQ on Redis (Memorystore); ioredis for direct Redis use (OTP device binding, rate limits, refresh tokens, local DigiCatalog sessions) |
 | HTTP client | undici, with timeouts, retries and a circuit breaker per integration |
-| Auth | Phone OTP sent and checked by DigiCatalog; our own JWT via jose (15 min access, 30 day rotating refresh bound to device) |
+| Auth | Phone OTP sent and checked by DigiCatalog; our own JWT via jose (2 h access, 72 h rotating refresh bound to device; same lifetimes as the DigiCatalog session) |
 | Tests | Vitest everywhere; MSW for network mocks; contract tests against DigiCatalog staging and the Cosbo sandbox |
 | Infra | GCP asia-south1; Docker -> GHCR -> GKE via GitHub Actions; EAS Build -> Play internal track |
 | Observability | pino, OpenTelemetry, Sentry, PostHog (never send personal data); local logs: Loki + Grafana Alloy + Grafana (docker compose profile `logs`) |
@@ -89,10 +89,11 @@ Integration keys (DigiCatalog, Cosbo) are read only in `apps/api/src/config.ts`.
 ## Backend conventions
 
 - Every request and response body is a zod schema in `packages/contracts`. Never declare a shape inline in a route.
-- Every POST, PUT and PATCH requires an `Idempotency-Key` header, sign-in included (a 2G retry of verify/refresh gets the same tokens back). Stored in Redis by the hook in `apps/api/src/idempotency.ts`: 2xx responses kept 24 hours, errors not kept.
-- Draft saves carry a `turn` number. Drop any write whose turn is older than the stored one.
-- Errors use problem+json (RFC 9457) with a stable `code` from `packages/contracts/errors`. The app maps each code to a spoken question; never return free-text errors the app has to parse.
-- Every call to DigiCatalog, Cosbo, SMS or email goes through the outbox and a relay job. Never call them inline in a request handler when the call changes state outside our system.
+- Every POST, PUT and PATCH requires an `Idempotency-Key` header, sign-in included (a 2G retry of verify/refresh gets the same tokens back). Stored in Redis by the hook in `apps/api/src/idempotency.ts`: 2xx responses kept 24 hours, errors not kept. A POST whose reply holds product data or images sets `config: { transient: true }`, so its reply is never kept.
+- Draft saves carry a `turn` number. Drop any write whose turn is older than the stored one (`product_refs.last_turn`).
+- Bodies with files are multipart, parsed by `src/multipart.ts` (Node's own parser, no library) into the same zod schemas as JSON. Multipart sent to an integration must use undici's `FormData`; its `request()` refuses the global one.
+- Errors use problem+json (RFC 9457) with a stable `code` from `packages/contracts/errors`. The app maps each code to a spoken question; never return free-text errors the app has to parse. When DigiCatalog refused or failed a call, its whole reply goes back untouched as `error` (`AppError`'s `cause`), for people and support; the app acts on `code` only.
+- Every call to DigiCatalog, Cosbo, SMS or email goes through the outbox and a relay job. Never call them inline in a request handler when the call changes state outside our system. Three exceptions, all inline: logout (the outbox would have to store the DigiCatalog token in Postgres), OTP sends, and the add-product writes in `modules/catalog` (the outbox would have to store the product and photos, which rule 3 forbids; the `Idempotency-Key` and a `message_id` derived from it cover retries).
 - Product status is a state machine in `modules/golive`: `draft -> in_review -> approved -> waiting_for_snp -> sending -> live`, plus `rejected` and `quarantined`. Only that module changes status.
 - Log with pino. Never log PAN, bank account, phone numbers in full, OTPs, tokens or audio.
 
@@ -101,6 +102,8 @@ Integration keys (DigiCatalog, Cosbo) are read only in `apps/api/src/config.ts`.
 Sign-in is phone + OTP, sent and checked by DigiCatalog's login endpoints through our backend (`modules/auth/otp.ts`; contract and gaps in `integrations/digicatalog/ASSUMPTIONS.md`). DigiCatalog's verify reply gives the seller's user ID (stored as `dg_tenant_id`) and a DigiCatalog session (2 h access token, 72 h rotating refresh token). Login works only for a phone that already has a DigiCatalog account; otherwise the app gets `PHONE_NOT_REGISTERED`. DigiCatalog signup is not wired (see Open decisions). The backend saves `sellers.dg_tenant_id`, hands the session to the token broker, and gives the app only our own tokens. Our ID (`sellers.id`) stays the primary key everywhere; `dg_tenant_id` is just a column.
 
 **Token broker** (`integrations/digicatalog/session.ts`): `saveDgSession` / `dgAccessToken(sellerId)`. Every DigiCatalog call made for a seller gets its token from `dgAccessToken`, which refreshes it shortly before expiry (one caller at a time, Redis lock) and throws `DgSessionExpiredError` when the seller must sign in again. Sessions are never tied to our tokens, never sent to the app, never stored in Postgres. Local and test: Redis `dg:session:<sellerId>`. Staging and production: Secret Manager `dg-session-<sellerId>` (agreed, not built yet; needs `@google-cloud/secret-manager`).
+
+**Logout** (`POST /v1/auth/logout`): ends the sign-in at once (each of our tokens carries its sign-in's `sid`; Redis `revoked:<sid>`), then calls DigiCatalog `POST /users/logout` and drops the session. It always succeeds here, even when DigiCatalog is down. There is one DigiCatalog session per seller, so a second phone stays signed in with us but gets `DIGICATALOG_SESSION_EXPIRED`.
 
 After first sign-in the app calls `POST /v1/sellers/register`. It saves the profile and, in the same transaction, queues the seller-app registration. Which fields go to the seller app is decided only in `toSellerAppSeller` in `modules/sellers/register.ts`. The relay stores the returned ID as `sellers.seller_app_key` (Cosbo uses our backend key, no per-seller session). The IDs never go to the app; it sees only `registration.{digicatalog,sellerApp}`: `not_started | pending | registered`. PAN is collected later, before the first product.
 
@@ -125,6 +128,8 @@ After first sign-in the app calls `POST /v1/sellers/register`. It saves the prof
 ## Integrations
 
 **DigiCatalog** (one tenant per programme, credentials in Secret Manager):
+
+Add product via images is built: contract in `API contract add product via image journey.md`, our endpoints in `modules/catalog/routes.ts`, what dev really does in `integrations/digicatalog/ASSUMPTIONS.md`. DigiCatalog's quarantine endpoints return other tenants' products, so always check `tenant_id` before using one.
 
 - `POST /v1/intake/brand`: create the farmer's brand, farmer as owner
 - `POST /v1/intake/images`: all photos of one product as one batch, with a category hint

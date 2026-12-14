@@ -30,3 +30,5 @@ export const otpVerifyResponse = tokenPair.extend({ seller: sellerSchema, isNewS
 
 export const refreshBody = z.object({ refreshToken: z.string().min(1), deviceId: deviceIdSchema });
 export const refreshResponse = tokenPair;
+
+export const logoutResponse = z.null(); // 204, no body; nothing to send either: the access token says who and which device

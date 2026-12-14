@@ -5,6 +5,7 @@ import { errorHandler, notFoundHandler } from './errors';
 import { idempotency } from './idempotency';
 import { log, requestContext, scrub } from './log';
 import { authRoutes } from './modules/auth/routes';
+import { catalogRoutes } from './modules/catalog/routes';
 import { sellerRoutes } from './modules/sellers/routes';
 
 export function buildApp() {
@@ -31,6 +32,7 @@ export function buildApp() {
   app.setSerializerCompiler(serializerCompiler);
   app.decorateRequest('sellerId', '');
   app.decorateRequest('deviceId', '');
+  app.decorateRequest('sid', '');
   app.setErrorHandler(errorHandler);
   app.setNotFoundHandler(notFoundHandler);
   idempotency(app); // before routes, so every route gets the hooks
@@ -38,5 +40,6 @@ export function buildApp() {
   app.get('/healthz', async () => ({ ok: true }));
   app.register(authRoutes);
   app.register(sellerRoutes);
+  app.register(catalogRoutes);
   return app;
 }

@@ -14,9 +14,30 @@ Phone OTP sign-in for sellers:
 | POST | `/v1/auth/otp/send` | none | Sends a 6-digit OTP to `phone`, bound to `deviceId` |
 | POST | `/v1/auth/otp/verify` | none | Checks the OTP, creates the seller on first sign-in, returns tokens |
 | POST | `/v1/auth/refresh` | none | Swaps a refresh token for a new pair (each refresh token works once) |
+| POST | `/v1/auth/logout` | Bearer | Ends this sign-in here and the seller's DigiCatalog session; no body, returns 204 |
 | GET | `/v1/me` | Bearer | Returns the signed-in seller |
 
-Request and response shapes are in [packages/contracts/src](packages/contracts/src). Errors are `application/problem+json` with a stable `code` from [errors.ts](packages/contracts/src/errors.ts).
+Add a product from photos. The app sends our access token; the backend calls DigiCatalog with the seller's own DigiCatalog token, which stays in Redis. In the order the app uses them:
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| POST | `/v1/catalog/ai/extract` | Reads name, brand, category and sub-category off `photos` |
+| GET | `/v1/catalog/categories`, `/v1/catalog/categories/{id}/sub-categories` | Category lists |
+| GET, POST | `/v1/brands?name=`, `/v1/brands` | Finds a brand by exact name (`null` if missing); creates one from its name |
+| GET | `/v1/catalog/duplicates?title=&brand=&subCategory=` | Up to 5 similar products |
+| POST | `/v1/products` | Uploads `photos` with `categoryId`, returns `runId` |
+| GET | `/v1/products/runs/{runId}` | Poll every 2.5 s: `processing`, `ready` with `productId`, or `failed` |
+| GET | `/v1/products/{id}` | Loads the product, its errors and its quality score |
+| GET | `/v1/catalog/template?category=&subCategory=`, `/v1/catalog/claim-categories` | Form fields and claim options |
+| POST | `/v1/catalog/ai/image-tags`, `/claims`, `/text`, `/image` | AI suggestions; nothing is saved |
+| POST | `/v1/catalog/quality` | Quality score |
+| PUT | `/v1/products/{id}/draft` | Saves a draft; needs `turn` |
+| POST | `/v1/products/{id}/submit` | Submits for review; `PRODUCT_INCOMPLETE` lists missing fields |
+| POST | `/v1/products/variants` | Submits a product with its variants |
+
+Calls with files are `multipart/form-data`: repeat the `photos` part per photo (JPEG or PNG, at most 5, 15 MB per request) and send objects as JSON text. On `DIGICATALOG_SESSION_EXPIRED` the seller must sign in with OTP again; refreshing our token does not help.
+
+Request and response shapes are in [packages/contracts/src](packages/contracts/src). Errors are `application/problem+json` with a stable `code` from [errors.ts](packages/contracts/src/errors.ts). When the failure came from DigiCatalog, its full reply is in `error`.
 
 ## Prerequisites
 

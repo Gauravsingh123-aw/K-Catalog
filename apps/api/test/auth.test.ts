@@ -90,7 +90,13 @@ describe('auth', () => {
     mock.unregistered.add(`+91${phone}`);
     const res = await post('/v1/auth/otp/send', { phone, deviceId: dev });
     expect(res.statusCode).toBe(404);
-    expect(code(res)).toBe('PHONE_NOT_REGISTERED');
+    expect(res.json()).toMatchObject({ code: 'PHONE_NOT_REGISTERED', error: { success: false, errorCode: 'GEN_404', message: 'user not found', details: {} } });
+  });
+
+  it('CATALOG_REJECTED, not a 500, for an OTP error we do not know', async () => {
+    mock.fail.dg = 400;
+    const res = await post('/v1/auth/otp/send', { phone: newPhone(), deviceId: dev });
+    expect([res.statusCode, code(res)]).toEqual([422, 'CATALOG_REJECTED']);
   });
 
   it('UPSTREAM_UNAVAILABLE when DigiCatalog is down', async () => {
@@ -120,5 +126,50 @@ describe('auth', () => {
 
   it('NOT_FOUND as problem+json', async () => {
     expect(code(await app.inject({ url: '/nope' }))).toBe('NOT_FOUND');
+  });
+});
+
+describe('logout', () => {
+  const me = (auth: Record<string, string>) => app.inject({ url: '/v1/me', headers: auth });
+  const logout = (auth: Record<string, string>, idem = crypto.randomUUID() as string) =>
+    app.inject({ method: 'POST', url: '/v1/auth/logout', headers: { ...auth, 'idempotency-key': idem } });
+  const dgSession = (sellerId: string) => redis.get(`dg:session:${sellerId}`);
+
+  it('ends our tokens, refreshed ones included, and the DigiCatalog session', async () => {
+    const { auth, refreshToken, seller } = await login();
+    const dgToken = JSON.parse((await dgSession(seller.id))!).accessToken;
+    const next = (await post('/v1/auth/refresh', { refreshToken, deviceId: dev })).json();
+    const res = await logout(auth);
+    expect([res.statusCode, res.body]).toEqual([204, '']);
+    expect(mock.logoutCalls).toEqual([`Bearer ${dgToken}`]);
+    expect(await dgSession(seller.id)).toBeNull();
+    expect(code(await me(auth))).toBe('UNAUTHORIZED');
+    expect(code(await me({ authorization: `Bearer ${next.accessToken}` }))).toBe('UNAUTHORIZED');
+    expect(code(await post('/v1/auth/refresh', { refreshToken: next.refreshToken, deviceId: dev }))).toBe('REFRESH_TOKEN_INVALID');
+  });
+
+  it('a retry gets 204 again, and a late one does not end a newer sign-in', async () => {
+    const phone = newPhone();
+    const old = await login(phone);
+    expect((await logout(old.auth, 'retry-key-1')).statusCode).toBe(204);
+    expect((await logout(old.auth, 'retry-key-1')).statusCode).toBe(204);
+    const fresh = await login(phone);
+    expect((await logout(old.auth)).statusCode).toBe(204);
+    expect(mock.logoutCalls).toHaveLength(1);
+    expect((await me(fresh.auth)).statusCode).toBe(200);
+    expect(await dgSession(fresh.seller.id)).not.toBeNull();
+  });
+
+  it('still logs out here when DigiCatalog is down', async () => {
+    const { auth, seller } = await login();
+    mock.fail.dg = 400;
+    expect((await logout(auth)).statusCode).toBe(204);
+    expect(mock.logoutCalls).toHaveLength(1);
+    expect(await dgSession(seller.id)).toBeNull();
+    expect(code(await me(auth))).toBe('UNAUTHORIZED');
+  });
+
+  it('UNAUTHORIZED without a token', async () => {
+    expect(code(await logout({}))).toBe('UNAUTHORIZED');
   });
 });
